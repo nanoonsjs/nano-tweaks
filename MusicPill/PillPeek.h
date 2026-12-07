@@ -17,7 +17,7 @@
 static CGRect XPillOnScreen(UIView **outPill) {
     MPMiniPill *pill = (MPMiniPill *)gPillObj;
     UIView *v = ([pill isKindOfClass:[MPMiniPill class]] && pill.window && !pill.hidden && pill.alpha > 0.05) ? pill : nil;
-    if (!v) { UIView *mini = gLastTabBar ? objc_getAssociatedObject(gLastTabBar, kMini) : nil; if (mini.window && mini.alpha > 0.05) v = mini; }
+    if (!v) { UIView *mini = gLastTabBar ? MPWeakGet(gLastTabBar, kMini) : nil; if (mini.window && mini.alpha > 0.05) v = mini; }
     if (outPill) *outPill = v;
     return v ? [v convertRect:v.bounds toView:v.window] : CGRectZero;
 }
@@ -125,7 +125,7 @@ static BOOL XPillBusy(void) {
 - (void)pauseMusicMenu:(UIView *)near pause:(BOOL)p {
     if (p) {
         _paused = [NSHashTable weakObjectsHashTable];
-        UIView *mini = gLastTabBar ? objc_getAssociatedObject(gLastTabBar, kMini) : nil;
+        UIView *mini = gLastTabBar ? MPWeakGet(gLastTabBar, kMini) : nil;
         for (UIView *root in @[mini ?: (id)NSNull.null, near ?: (id)NSNull.null]) {
             if (![root isKindOfClass:[UIView class]]) continue;
             NSMutableArray *st = [NSMutableArray arrayWithObject:root]; int g = 0;
@@ -412,7 +412,7 @@ static CGRect XSplashBubbleRect(CGRect pr) {
     } completion:nil];
 }
 - (void)tapped {
-    UIView *mini = gLastTabBar ? objc_getAssociatedObject(gLastTabBar, kMini) : nil;
+    UIView *mini = gLastTabBar ? MPWeakGet(gLastTabBar, kMini) : nil;
     [self hide];
     if (mini) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ OpenPlayer(mini); });
 }
@@ -564,7 +564,7 @@ static void StartPeek(void) {
     dispatch_source_set_event_handler(t, ^{
         @try {
             SplashTick();
-            UIView *mini = gLastTabBar ? objc_getAssociatedObject(gLastTabBar, kMini) : nil;
+            UIView *mini = gLastTabBar ? MPWeakGet(gLastTabBar, kMini) : nil;
             MPMiniPill *pill = (MPMiniPill *)gPillObj;
             if (mini && gRound) AddPeek(mini);
             if ([pill isKindOfClass:[MPMiniPill class]]) AddPeek(pill);

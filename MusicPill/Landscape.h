@@ -663,7 +663,7 @@ static void XRequestOrientationFwd(UIWindow *w, UIInterfaceOrientationMask mask)
 - (void)nudgePlusTap { [self nudgeBy:0.5]; }     // lyrics come sooner
 // Music's own Favorite (the same one as in its song menu), read from the menu of the bar at the bottom
 - (UIAction *)loveAction {
-    UIView *mini = gLastTabBar ? objc_getAssociatedObject(gLastTabBar, kMini) : nil;
+    UIView *mini = gLastTabBar ? MPWeakGet(gLastTabBar, kMini) : nil;
     if (!mini) return nil;
     UIContextMenuInteraction *mi = nil;
     return FindKind(MenuOf(mini, &mi).children, @[@"love", @"unlove"]);
@@ -1241,7 +1241,7 @@ static void XRequestOrientationFwd(UIWindow *w, UIInterfaceOrientationMask mask)
 // only once Music is upright and settled.
 static CGSize gLSMiniSize;
 static void LSPillPlain(void) {
-    UIView *mini = gLastTabBar ? objc_getAssociatedObject(gLastTabBar, kMini) : nil;
+    UIView *mini = gLastTabBar ? MPWeakGet(gLastTabBar, kMini) : nil;
     if (!mini) return;
     if (gLSMiniSize.width < 1) gLSMiniSize = mini.bounds.size;
     [mini.layer removeAllAnimations];
@@ -1254,7 +1254,7 @@ static void LSPillBack(void) {
     gLSSettle = CACurrentMediaTime() + 1.1;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.15 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         if (gLSActive) return;
-        UIView *mini = gLastTabBar ? objc_getAssociatedObject(gLastTabBar, kMini) : nil;
+        UIView *mini = gLastTabBar ? MPWeakGet(gLastTabBar, kMini) : nil;
         if (mini) {
             CGSize want = gLSMiniSize;
             // still too big (Music didn't size it back): put the upright size back

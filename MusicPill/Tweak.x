@@ -534,6 +534,27 @@ static NSString *gPrefsSource = @"defaults";
 static __weak UITabBar *gLastTabBar;
 
 static const void *kMini = &kMini;
+
+// Associated objects that point at views Music owns were stored "assign" (not retained, not
+// zeroed). When Music threw one of those views away (it does this in the background after a
+// while), the tweak's timers read the dead pointer and Music crashed in objc_msgSend. These keep
+// a weak reference instead: it turns into nil when the view goes away.
+@interface MPWeakBox : NSObject
+@property (nonatomic, weak) id obj;
+@end
+@implementation MPWeakBox
+@end
+static void MPWeakSet(id host, const void *key, id value) {
+    if (!host) return;
+    MPWeakBox *b = nil;
+    if (value) { b = [MPWeakBox new]; b.obj = value; }
+    objc_setAssociatedObject(host, key, b, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+static id MPWeakGet(id host, const void *key) {
+    if (!host) return nil;
+    id v = objc_getAssociatedObject(host, key);
+    return [v isKindOfClass:[MPWeakBox class]] ? ((MPWeakBox *)v).obj : nil;
+}
 static const void *kBusy = &kBusy;
 static const void *kHome = &kHome;
 static const void *kStyled = &kStyled;
@@ -893,7 +914,7 @@ static __weak UIView *gMotionTapPage;
     gTapCell = nil;
     CGRect from = [cell convertRect:cell.bounds toView:self.view.window];
     // The tile's artwork is where it grows from (rows: the whole row).
-    objc_setAssociatedObject(vc, kZoomCell, cell, OBJC_ASSOCIATION_ASSIGN);
+    MPWeakSet(vc, kZoomCell, cell);
     objc_setAssociatedObject(vc, kZoomRect, [NSValue valueWithCGRect:from], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     UIView *oldBackdropSrc = self.topViewController.view;
     (void)oldBackdropSrc;
@@ -914,7 +935,7 @@ static __weak UIView *gMotionTapPage;
     UIWindow *w = self.view.window;
     CGRect full = [top.view convertRect:top.view.bounds toView:w];
     UIView *snap = [top.view snapshotViewAfterScreenUpdates:NO];
-    UIView *cell = objc_getAssociatedObject(top, kZoomCell);
+    UIView *cell = MPWeakGet(top, kZoomCell);
     UIViewController *back = self.viewControllers[self.viewControllers.count - 2];
     if (!snap) return %orig;
     UIView *hold = [snap snapshotViewAfterScreenUpdates:NO] ?: [UIView new];
@@ -1538,7 +1559,7 @@ static void Update(UITabBar *tb) {
     if (gCollapsed) {
         UIViewController *rv = tb.window.rootViewController;
         if (PresentedPlayer(rv)) SetCollapsed(NO, NO);
-        else { UIView *m = objc_getAssociatedObject(tb, kMini); if (m.alpha > 0.01) m.alpha = 0; }
+        else { UIView *m = MPWeakGet(tb, kMini); if (m.alpha > 0.01) m.alpha = 0; }
     }
     UIView *root = tb.superview;
     if (!root || !tb.window) return;
@@ -1547,7 +1568,7 @@ static void Update(UITabBar *tb) {
     UIView *palette = FindPalette(root, 0);
     SetBackdropClear(palette, gRound && gHideBG);
 
-    UIView *mini = objc_getAssociatedObject(tb, kMini);
+    UIView *mini = MPWeakGet(tb, kMini);
     if (gRound) {
         // Stick with the bar we already picked while it's on screen and bar-sized.
         // Re-picking is what caused two nested pills in 0.3.0.
@@ -1557,7 +1578,7 @@ static void Update(UITabBar *tb) {
             UIView *found = byName ? InnerContent(byName) : FindByShape(root, root, tabRect, tb, 0);
             if (found != mini) UnstylePill(mini);
             mini = found;
-            objc_setAssociatedObject(tb, kMini, mini, OBJC_ASSOCIATION_ASSIGN);
+            MPWeakSet(tb, kMini, mini);
         }
         if (mini) StylePill(mini);
     } else if (mini) {
@@ -1889,7 +1910,7 @@ static BOOL gOtherApp;      // that app isn't Music (YouTube etc.)
 // One of Music's own (hidden) bar buttons, by its symbol: so play / next act on
 // Music even when another app is the one "now playing".
 static UIControl *MusicBarButton(NSArray *syms) {
-    UIView *mini = gLastTabBar ? objc_getAssociatedObject(gLastTabBar, kMini) : nil;
+    UIView *mini = gLastTabBar ? MPWeakGet(gLastTabBar, kMini) : nil;
     if (!mini) return nil;
     NSMutableArray *st = [NSMutableArray arrayWithObject:mini];
     int g = 0;
@@ -2086,7 +2107,7 @@ static UIControl *MusicBarButton(NSArray *syms) {
             if (have) { @try { UpNextCheck(dict, title, me); } @catch (__unused id e) {} }
             // Another app (YouTube...) is the one playing: MediaRemote reports its
             // video. Show Music's own song instead (what Music's bar says), no art.
-            UIView *mb = gLastTabBar ? objc_getAssociatedObject(gLastTabBar, kMini) : nil;
+            UIView *mb = gLastTabBar ? MPWeakGet(gLastTabBar, kMini) : nil;
             NSString *barTitle = mb ? MusicBarTitle(mb) : nil;
             BOOL otherPID = gNowPlayingPID > 0 && gNowPlayingPID != getpid();
             gOtherApp = have && otherPID && barTitle.length && ![barTitle isEqualToString:title];
@@ -2104,7 +2125,7 @@ static UIControl *MusicBarButton(NSArray *syms) {
             }
             if (!have && me.title.text.length && ![me.title.text isEqualToString:@"Not Playing"]) return;   // keep the last song
             if (!have) {
-                UIView *m = gLastTabBar ? objc_getAssociatedObject(gLastTabBar, kMini) : nil;
+                UIView *m = gLastTabBar ? MPWeakGet(gLastTabBar, kMini) : nil;
                 NSString *mt = m ? MusicBarTitle(m) : nil;
                 if (mt.length && ![mt isEqualToString:@"Not Playing"]) { if (![me.title.text isEqualToString:mt]) me.title.text = mt; [me setNeedsLayout]; return; }
             }
@@ -2180,11 +2201,11 @@ static UIControl *MusicBarButton(NSArray *syms) {
 - (void)open {
     UITabBar *tb = gLastTabBar;
     {
-        UIView *m = tb ? objc_getAssociatedObject(tb, kMini) : nil;
+        UIView *m = tb ? MPWeakGet(tb, kMini) : nil;
         NSString *mt = m ? MusicBarTitle(m) : nil;
         if ([self.title.text isEqualToString:@"Not Playing"] && (!mt.length || [mt isEqualToString:@"Not Playing"])) { [self bump:0]; return; }
     }
-    UIView *mini = tb ? objc_getAssociatedObject(tb, kMini) : nil;
+    UIView *mini = tb ? MPWeakGet(tb, kMini) : nil;
     if (!OpenPlayer(mini)) SetCollapsedFwd(NO);
 }
 @end
@@ -2196,7 +2217,7 @@ static const CGFloat kGap = 14;    // gap between circle and pill
 static void SetCollapsed(BOOL collapse, BOOL animated) {
     UITabBar *tb = gLastTabBar;
     UIView *root = tb.superview;
-    UIView *mini = tb ? objc_getAssociatedObject(tb, kMini) : nil;
+    UIView *mini = tb ? MPWeakGet(tb, kMini) : nil;
     if (collapse == gCollapsed) return;
     static CFTimeInterval lastToggle;
     static BOOL pending; static BOOL pendingWant;
@@ -2559,13 +2580,13 @@ static void GlassLook(UIVisualEffectView *g, CGFloat t, BOOL light) {
     [CATransaction begin]; [CATransaction setDisableActions:YES];
     mine.frame = g.bounds;
     mine.cornerRadius = g.layer.cornerRadius; mine.masksToBounds = YES;
-    if (src && objc_getAssociatedObject(g, kClearSrc) != src) {
+    if (src && MPWeakGet(g, kClearSrc) != src) {
         NSMutableArray *fs = [NSMutableArray array];
         for (id f in src.filters ?: @[]) [fs addObject:[f copy]];
         mine.filters = fs;
         for (NSString *k in @[@"scale", @"zoom", @"marginWidth", @"allowsInPlaceFiltering"]) { @try { id v = [src valueForKey:k]; if (v) [mine setValue:v forKey:k]; } @catch (__unused id e) {} }
         mine.backgroundColor = src.backgroundColor;
-        objc_setAssociatedObject(g, kClearSrc, src, OBJC_ASSOCIATION_ASSIGN);
+        MPWeakSet(g, kClearSrc, src);
     } else if (!src && !mine.filters.count) {
         // no tab bar to copy (Settings preview): a light, clear glass
         Class F = NSClassFromString(@"CAFilter");
@@ -2639,7 +2660,7 @@ static CFTimeInterval gFastRefreshUntil;
 static void SyncPill(void) {
     UITabBar *tb = gLastTabBar;
     UIView *root = tb.superview;
-    UIView *mini = tb ? objc_getAssociatedObject(tb, kMini) : nil;
+    UIView *mini = tb ? MPWeakGet(tb, kMini) : nil;
     if (!root || !tb.window) return;
     UIView *host = [root viewWithTag:COLLAPSE_TAG];
     MPMiniPill *pill = nil;
@@ -2719,7 +2740,7 @@ static void PlayerClosedOurWay(UIWindow *win, UIView *snap, CGRect from) {
     for (UIView *v in host.subviews) if ([v isKindOfClass:[MPMiniPill class]]) pill = (MPMiniPill *)v;
     CGRect lockedTo = CGRectNull;
     {   // straight onto its locked spot, whatever Music's bar is doing this instant
-        UIView *mn = objc_getAssociatedObject(tb, kMini);
+        UIView *mn = MPWeakGet(tb, kMini);
         if (pill && mn && host && !gCollapsed) {
             CGRect r = LockedPillRect(PillWantRect(mn, host), host, mn);
             lockedTo = [host convertRect:r toView:win];
@@ -2736,7 +2757,7 @@ static void PlayerClosedOurWay(UIWindow *win, UIView *snap, CGRect from) {
     BOOL (^ok)(CGRect) = ^BOOL(CGRect r) { return r.size.height > 20 && r.size.width > 100 && CGRectGetMidY(r) > WH * 0.6 && CGRectGetMidY(r) < WH; };
     UIView *target = nil;
     CGRect to = CGRectZero;
-    UIView *mini = objc_getAssociatedObject(tb, kMini);
+    UIView *mini = MPWeakGet(tb, kMini);
     if (pill && pill.window && !CGRectIsNull(lockedTo) && ok(lockedTo)) { target = pill; to = lockedTo; }
     else if (pill && !pill.hidden && pill.alpha > 0.05 && pill.window && ok([pill convertRect:pill.bounds toView:win])) { target = pill; to = [pill convertRect:pill.bounds toView:win]; }
     else if (mini.window && ok([mini convertRect:mini.bounds toView:win])) { target = mini; to = [mini convertRect:mini.bounds toView:win]; }
@@ -2818,7 +2839,7 @@ static UIScrollView *ScrollUnder(UIView *v) {
 }
 - (void)pan:(UIPanGestureRecognizer *)g {
     UIView *v = g.view;
-    UIViewController *vc = (UIViewController *)objc_getAssociatedObject(v, kDragAdded);
+    UIViewController *vc = (UIViewController *)MPWeakGet(v, kDragAdded);
     CGFloat ty = MAX(0, [g translationInView:v.superview].y);
     CGFloat H = MAX(1, v.bounds.size.height);
     CGFloat p = MIN(1, ty / H);
@@ -2865,8 +2886,8 @@ static void MaybeInstallDrag(UIViewController *vc) {
     NSString *cn = NSStringFromClass([vc class]);
     if (!root || root.presentedViewController != vc || !([cn containsString:@"Player"] || [cn containsString:@"NowPlaying"])) return;
     UIView *v = vc.view;
-    if (objc_getAssociatedObject(v, kDragAdded)) return;
-    objc_setAssociatedObject(v, kDragAdded, vc, OBJC_ASSOCIATION_ASSIGN);
+    if (MPWeakGet(v, kDragAdded)) return;
+    MPWeakSet(v, kDragAdded, vc);
     // Music's own swipe-down (pans on the player and its container, not lists).
     for (UIView *p = v; p && p != win; p = p.superview)
         for (UIGestureRecognizer *g in p.gestureRecognizers)
@@ -3050,7 +3071,7 @@ static void SetPillExpanded(BOOL expanded) {
     if (gExpanded == expanded) return;
     gExpanded = expanded;
     UITabBar *tb = gLastTabBar;
-    UIView *mini = tb ? objc_getAssociatedObject(tb, kMini) : nil;
+    UIView *mini = tb ? MPWeakGet(tb, kMini) : nil;
     if (!mini || !mini.window || !objc_getAssociatedObject(mini, kStyled)) return;
     CGAffineTransform t = PillTransform(mini);
     // Record first so the watchdog treats this size as ours and doesn't fight it.
@@ -5749,7 +5770,7 @@ static const void *kOurBack = &kOurBack;
 @implementation MPBack
 + (instancetype)shared { static MPBack *t; static dispatch_once_t o; dispatch_once(&o, ^{ t = [MPBack new]; }); return t; }
 - (void)tap:(UIButton *)b {
-    UIView *music = objc_getAssociatedObject(b, kOurBack);
+    UIView *music = MPWeakGet(b, kOurBack);
     UIResponder *r = music;
     while (r && ![r isKindOfClass:[UIViewController class]]) r = r.nextResponder;
     UINavigationController *nav = [(UIViewController *)r navigationController];
@@ -5774,7 +5795,7 @@ static void PlaceBack(UIView *back, UIWindow *w) {
         if (CGRectContainsRect(p.bounds, CGRectMake(q.x - TOPBTN / 2, q.y - TOPBTN / 2, TOPBTN, TOPBTN)) && p.userInteractionEnabled) { host = p; break; }
     }
     if (!host) host = w;
-    UIButton *b = objc_getAssociatedObject(back, kOurBack);
+    UIButton *b = MPWeakGet(back, kOurBack);
     if (!b || b.superview != host) {
         [b removeFromSuperview];
         b = [UIButton buttonWithType:UIButtonTypeCustom];
@@ -5789,13 +5810,13 @@ static void PlaceBack(UIView *back, UIWindow *w) {
         ch.tintColor = GlassIcon(); ch.contentMode = UIViewContentModeCenter;
         ch.frame = CGRectMake(-1, 0, TOPBTN, TOPBTN); ch.userInteractionEnabled = NO;
         [b addSubview:ch];
-        objc_setAssociatedObject(b, kOurBack, back, OBJC_ASSOCIATION_ASSIGN);
+        MPWeakSet(b, kOurBack, back);
         [b addTarget:[MPBack shared] action:@selector(tap:) forControlEvents:UIControlEventTouchUpInside];
         AttachJelly(b, disc);
         objc_setAssociatedObject(back, kOurBack, b, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         [host addSubview:b];
     }
-    objc_setAssociatedObject(b, kOurBack, back, OBJC_ASSOCIATION_ASSIGN);
+    MPWeakSet(b, kOurBack, back);
     if (host.subviews.lastObject != b) [host bringSubviewToFront:b];
     CGPoint q = [w convertPoint:want toView:host];
     CGRect bf = CGRectMake(round(q.x - TOPBTN / 2), round(q.y - TOPBTN / 2), TOPBTN, TOPBTN);
@@ -6152,13 +6173,13 @@ static void MotionTick(UIWindow *w) {
     if (gNowTitle && ![gNowTitle isEqualToString:lastSong]) {
         lastSong = gNowTitle;
         [shown removeFromSuperview];
-        if (art) objc_setAssociatedObject(art, &gMotionByAlbum, nil, OBJC_ASSOCIATION_ASSIGN);
+        if (art) MPWeakSet(art, &gMotionByAlbum, nil);
     }
     BOOL match = up && art && mp && byTitle;
-    if (match && objc_getAssociatedObject(art, &gMotionByAlbum) != mp) {
+    if (match && MPWeakGet(art, &gMotionByAlbum) != mp) {
         // A different song's video was showing: swap it.
         [[art viewWithTag:MOTION_TAG] removeFromSuperview];
-        objc_setAssociatedObject(art, &gMotionByAlbum, mp, OBJC_ASSOCIATION_ASSIGN);
+        MPWeakSet(art, &gMotionByAlbum, mp);
     }
     if (!match) {
         [shown removeFromSuperview];
@@ -7158,8 +7179,8 @@ static void PlayerExtras(UIView *player, UIWindow *w) {
         // and clear any other star left anywhere in the player (that was the second star)
         UIButton *old = gPlayerStar;
         if (!star && old && [old isDescendantOfView:player]) { [host addSubview:old]; star = old; }
-        if (star != objc_getAssociatedObject(player, @selector(PlayerStarSync))) {
-            objc_setAssociatedObject(player, @selector(PlayerStarSync), star, OBJC_ASSOCIATION_ASSIGN);
+        if (star != MPWeakGet(player, @selector(PlayerStarSync))) {
+            MPWeakSet(player, @selector(PlayerStarSync), star);
             NSMutableArray *q = [NSMutableArray arrayWithObject:player]; int n = 0;
             while (q.count && n++ < 3000) {
                 UIView *o = q.firstObject; [q removeObjectAtIndex:0];
@@ -7235,7 +7256,7 @@ static void PlayerExtras(UIView *player, UIWindow *w) {
 // right), and on the way back the size goes on again at once, before you see it; then the pill settles in.
 static void PillAway(void) {
     if (gPillAway) return;
-    UIView *mini = gLastTabBar ? objc_getAssociatedObject(gLastTabBar, kMini) : nil;
+    UIView *mini = gLastTabBar ? MPWeakGet(gLastTabBar, kMini) : nil;
     if (!mini || gLSActive || !objc_getAssociatedObject(mini, kStyled)) return;
     gPillAway = YES;
     [mini.layer removeAnimationForKey:@"transform"];
@@ -7244,7 +7265,7 @@ static void PillAway(void) {
     objc_setAssociatedObject(mini, kFight, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 static void PillResnap(void) {
-    UIView *mini = gLastTabBar ? objc_getAssociatedObject(gLastTabBar, kMini) : nil;
+    UIView *mini = gLastTabBar ? MPWeakGet(gLastTabBar, kMini) : nil;
     gPillAway = NO;
     if (!mini || gLSActive || !objc_getAssociatedObject(mini, kStyled)) return;
     if (CACurrentMediaTime() >= gPillSnapUntil) gPillSnapUntil = CACurrentMediaTime() + 0.9;
@@ -7296,7 +7317,7 @@ static void StartWatchdog(void) {
         tick++;
         UITabBar *tb = gLastTabBar;
         UIWindow *w = tb.window;
-        UIView *mini = tb ? objc_getAssociatedObject(tb, kMini) : nil;
+        UIView *mini = tb ? MPWeakGet(tb, kMini) : nil;
         UIViewController *root = w.rootViewController;
         BOOL playerUp = PresentedPlayer(root) && !PresentedPlayer(root).isBeingDismissed;
 

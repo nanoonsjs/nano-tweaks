@@ -945,7 +945,7 @@ static CGFloat XLerp(CGFloat a, CGFloat b, CGFloat t) { return a + (b - a) * t; 
 - (void)menuTap {
     [self collapse];
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.55 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        UIView *mini = gLastTabBar ? objc_getAssociatedObject(gLastTabBar, kMini) : nil;
+        UIView *mini = gLastTabBar ? MPWeakGet(gLastTabBar, kMini) : nil;
         UIContextMenuInteraction *mi = mini ? MenuInteractionNear(mini) : nil;
         if (mi) OpenMenu(mini, mi);
     });
@@ -1608,7 +1608,7 @@ static void XBarSwipes(UIView *mini, BOOL off) {
 + (instancetype)shared { static MPHoldMenu *s; static dispatch_once_t o; dispatch_once(&o, ^{ s = [MPHoldMenu new]; }); return s; }
 - (void)held:(UILongPressGestureRecognizer *)g {
     if (g.state != UIGestureRecognizerStateBegan || gPillHold) return;   // with Dynamic Pill, holding peeks instead (PillPeek.h)
-    UIView *mini = gLastTabBar ? objc_getAssociatedObject(gLastTabBar, kMini) : nil;
+    UIView *mini = gLastTabBar ? MPWeakGet(gLastTabBar, kMini) : nil;
     UIContextMenuInteraction *mi = mini ? MenuInteractionNear(mini) : nil;
     if (mi) { [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleMedium] impactOccurred]; OpenMenu(mini, mi); }
 }
@@ -1724,7 +1724,7 @@ static void ExtrasTick(void) {
     SleepTick();
     if ([MPSleepCtl shared].sheet.window) [[MPSleepCtl shared] update];
     UITabBar *tb = gLastTabBar;
-    UIView *mini = tb ? objc_getAssociatedObject(tb, kMini) : nil;
+    UIView *mini = tb ? MPWeakGet(tb, kMini) : nil;
     MPMiniPill *pill = (MPMiniPill *)gPillObj;
     BOOL isPill = [pill isKindOfClass:[MPMiniPill class]];
     BOOL show = gWave && gRound && gEverPlayed && gXTitle.length;
