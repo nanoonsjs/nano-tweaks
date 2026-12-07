@@ -202,25 +202,19 @@ static void LockPreview(UIView *avatar, NSString *key);
 // 2.0.2: + menu icon style — 0 Nano (glass), 1 iOS 26 (flat), 2 iOS 16 (each app's own icon)
 static NSInteger MenuIconStyle(void) { return [[NSUserDefaults standardUserDefaults] integerForKey:@"m26.iconStyle"]; }
 static NSArray *MenuIconStyles(void) { return @[@"Nano", @"iOS 26", @"iOS 16"]; }
-static UIImage *FlatCircleIcon(NSString *sym, UIColor *bg) {
-    CGFloat d = 44;
-    UIGraphicsImageRendererFormat *f = [UIGraphicsImageRendererFormat preferredFormat]; f.scale = 3;
-    return [[[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(d, d) format:f] imageWithActions:^(__unused UIGraphicsImageRendererContext *ctx) {
-        [bg setFill]; [[UIBezierPath bezierPathWithOvalInRect:CGRectMake(0, 0, d, d)] fill];
-        UIImage *s = [[UIImage systemImageNamed:sym withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:19 weight:UIImageSymbolWeightSemibold]] imageWithTintColor:UIColor.whiteColor renderingMode:UIImageRenderingModeAlwaysOriginal];
-        [s drawInRect:CGRectMake((d - s.size.width) / 2, (d - s.size.height) / 2, s.size.width, s.size.height)];
-    }];
-}
 static UIImage *MenuIconFor(NSDictionary *it) {
     static NSDictionary *nano, *ios26; static dispatch_once_t o;
     dispatch_once(&o, ^{ nano = @{@"photos": MI(photos), @"camera": MI(camera), @"cash": MI(cash), @"stickers": MI(stickers), @"audio": MI(audio), @"music": MI(music),
                                     @"images": MI(images), @"memoji": MI(memoji), @"touch": MI(touch)};
                          ios26 = @{@"photos": MI26(photos), @"camera": MI26(camera), @"cash": MI26(cash), @"stickers": MI26(stickers), @"audio": MI26(audio), @"music": MI26(music),
-                                    @"images": MI26(images), @"memoji": MI26(memoji), @"touch": MI26(touch)}; });
+                                    @"images": MI26(images), @"memoji": MI26(memoji), @"touch": MI26(touch),
+                                    @"vidvoice": MI26(vidvoice), @"filevoice": MI26(filevoice)}; });
     NSInteger style = MenuIconStyle();
     if (style == 2 && it[@"icon"]) return nil;   // iOS 16: keep the icons Messages gives each app (Nano if an app has none)
     NSDictionary *c = style == 1 ? ios26 : nano;
-    if (style == 1 && it[@"filevoice"]) return FlatCircleIcon(@"waveform", UIColor.systemIndigoColor);
+    if (style == 1 && it[@"filevoice"]) return c[@"filevoice"];
+    if (style == 1 && it[@"vidvoice"]) return c[@"vidvoice"];
+    if (style == 1 && it[@"icon"] && [[it[@"name"] lowercaseString] hasPrefix:@"memoji"]) return nil;   // Apple's own Memoji art is sharper
     if (it[@"camera"]) return c[@"camera"];
     NSString *n = [it[@"name"] lowercaseString];
     if (!n.length || [n containsString:@"google"] || [n containsString:@"spotify"]) return nil;
