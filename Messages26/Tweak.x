@@ -214,7 +214,6 @@ static UIImage *MenuIconFor(NSDictionary *it) {
     NSDictionary *c = style == 1 ? ios26 : nano;
     if (style == 1 && it[@"filevoice"]) return c[@"filevoice"];
     if (style == 1 && it[@"vidvoice"]) return c[@"vidvoice"];
-    if (style == 1 && it[@"icon"] && [[it[@"name"] lowercaseString] hasPrefix:@"memoji"]) return nil;   // Apple's own Memoji art is sharper
     if (it[@"camera"]) return c[@"camera"];
     NSString *n = [it[@"name"] lowercaseString];
     if (!n.length || [n containsString:@"google"] || [n containsString:@"spotify"]) return nil;
