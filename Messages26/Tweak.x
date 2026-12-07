@@ -1598,6 +1598,8 @@ static BOOL IsComposeItem(UIBarButtonItem *it) {
 @property (nonatomic, strong) UIBarButtonItem *compose;   // the top compose button we moved down
 @property (nonatomic) CGFloat kbTop;                       // keyboard top on screen (0 = down)
 @property (nonatomic) BOOL searching;
+@property (nonatomic, strong) UISearchController *stash;   // 2.0.1: Messages' top search, detached (bottom pill drives it)
+@property (nonatomic) CFTimeInterval holdUntil;             // don't detach while the search is animating closed
 @end
 static void StyleSearchPill(UIWindow *w);
 static UIWindow *KeyWin(void) {
@@ -1615,7 +1617,15 @@ static UIWindow *KeyWin(void) {
     if (!w || ![w viewWithTag:SEARCH_TAG]) return;
     [UIView animateWithDuration:MAX(d, 0.25) delay:0 usingSpringWithDamping:0.85 initialSpringVelocity:0 options:UIViewAnimationOptionBeginFromCurrentState animations:^{ StyleSearchPill(w); [w layoutIfNeeded]; } completion:nil];
 }
-- (UISearchController *)sc { return self.list.navigationItem.searchController; }
+- (UISearchController *)sc { return self.list.navigationItem.searchController ?: self.stash; }
+/// Put Messages' search controller back on the list (invisibly) so the bottom pill can run a search.
+- (void)attach {
+    UINavigationItem *ni = self.list.navigationItem;
+    if (!ni || ni.searchController || !self.stash) return;
+    self.stash.searchBar.alpha = 0;
+    ni.searchController = self.stash;
+    [self.list.navigationController.navigationBar layoutIfNeeded];
+}
 - (UITextField *)field { return (UITextField *)[KeyWin() viewWithTag:SEARCH_TAG + 4]; }
 - (void)down:(UIView *)b { JellyDown(b); }
 - (void)up:(UIView *)b { if (b.layer.animationKeys.count && [b.layer animationForKey:@"m26.jelly"]) return; JellyUp(b); }
@@ -1625,6 +1635,7 @@ static UIWindow *KeyWin(void) {
     if (!sc) { gSearchDebug = @"search: no search controller"; return; }
     if (!self.searching) [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight] impactOccurred];
     self.searching = YES;
+    [self attach];
     if (!sc.active) sc.active = YES;
     UIWindow *w = KeyWin();
     [UIView animateWithDuration:0.3 animations:^{ StyleSearchPill(w); }];
@@ -1674,7 +1685,9 @@ static UIWindow *KeyWin(void) {
     if ([d respondsToSelector:@selector(searchBarCancelButtonClicked:)]) [d searchBarCancelButtonClicked:sc.searchBar];
     sc.active = NO;
     self.searching = NO;
+    self.holdUntil = CACurrentMediaTime() + 0.5;
     UIWindow *w = KeyWin();
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.55 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ @try { StyleSearchPill(KeyWin()); } @catch (__unused id e) {} });
     [UIView animateWithDuration:0.35 delay:0 usingSpringWithDamping:0.8 initialSpringVelocity:0 options:0 animations:^{ StyleSearchPill(w); } completion:nil];
 }
 - (void)composeTap:(UIView *)b {
@@ -1709,14 +1722,24 @@ static void StyleSearchPill(UIWindow *w) {
     M26Search *S = [M26Search shared];
     UIViewController *vc = gSearchOn ? ListVC(w.rootViewController, 0) : nil;
     UINavigationController *nc = vc.navigationController;
-    UISearchController *sc = vc.navigationItem.searchController;
+    UISearchController *sc = vc ? (vc.navigationItem.searchController ?: S.stash) : nil;
+    // 2.0.1: remove the top search bar for good — keep the controller so the bottom pill can drive it
+    if (vc && gSearchOn && sc && vc.navigationItem.searchController == sc && !sc.active && !S.searching && CACurrentMediaTime() > S.holdUntil) {
+        S.stash = sc;
+        vc.navigationItem.searchController = nil;
+    } else if (!gSearchOn && S.stash) {
+        UIViewController *lv = vc ?: S.list;
+        if (lv && !lv.navigationItem.searchController) lv.navigationItem.searchController = S.stash;
+        S.stash.searchBar.alpha = 1;
+        S.stash = nil;
+    }
     UIViewController *pres = vc.presentedViewController;
     BOOL show = vc && (!nc || nc.topViewController == vc) && (!pres || pres == sc) && !vc.isEditing && !gEntry.window;
     if (S.searching && vc && !sc.active) { S.searching = NO; ((UITextField *)[w viewWithTag:SEARCH_TAG + 4]).text = @""; }
     if (sc.active && !S.searching) show = NO;   // Messages' own search (not ours)
     BOOL searching = show && S.searching;
     if (searching && sc.searchBar.alpha > 0) sc.searchBar.alpha = 0;   // ours is at the bottom
-    if (!sc.active && sc.searchBar.alpha < 1) sc.searchBar.alpha = 1;
+    if (!gSearchOn && !sc.active && sc.searchBar.alpha < 1) sc.searchBar.alpha = 1;
     // the top compose button moves down next to the pill (and comes back when off)
     UINavigationItem *ni = vc.navigationItem ?: S.list.navigationItem;
     if (ni) {
@@ -5347,7 +5370,7 @@ static void StyleGear(UIWindow *w) {
     UIButton *b = (UIButton *)[w viewWithTag:FGEAR_TAG];
     UIViewController *vc = gOn ? ListVC(w.rootViewController, 0) : nil;
     UINavigationController *nc = vc.navigationController;
-    UISearchController *sc = vc.navigationItem.searchController;
+    UISearchController *sc = vc.navigationItem.searchController ?: [M26Search shared].stash;
     BOOL show = vc && (!nc || nc.topViewController == vc) && !vc.presentedViewController && !vc.isEditing && !gEntry.window && !sc.active && !nc.navigationBarHidden && !gIns.superview;   // 1.7.3: not over Insights
     if (!b) {
         b = [UIButton buttonWithType:UIButtonTypeCustom]; b.tag = FGEAR_TAG;
