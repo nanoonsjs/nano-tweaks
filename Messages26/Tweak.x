@@ -195,12 +195,32 @@ static void LockPreview(UIView *avatar, NSString *key);
 #include "IconData.h"
 #include "VVIcon.h"
 #include "MenuIcons.h"
+#include "MenuIcons26.h"
 // 1.4.7: our own glass icons for the + menu (Photos, Camera, Apple Cash, Stickers, Audio, Music)
 #define MI(n) [UIImage imageWithData:[NSData dataWithBytes:kIc_##n length:sizeof(kIc_##n)] scale:3]
+#define MI26(n) [UIImage imageWithData:[NSData dataWithBytes:k26_##n length:sizeof(k26_##n)] scale:3]
+// 2.0.2: + menu icon style — 0 Nano (glass), 1 iOS 26 (flat), 2 iOS 16 (each app's own icon)
+static NSInteger MenuIconStyle(void) { return [[NSUserDefaults standardUserDefaults] integerForKey:@"m26.iconStyle"]; }
+static NSArray *MenuIconStyles(void) { return @[@"Nano", @"iOS 26", @"iOS 16"]; }
+static UIImage *FlatCircleIcon(NSString *sym, UIColor *bg) {
+    CGFloat d = 44;
+    UIGraphicsImageRendererFormat *f = [UIGraphicsImageRendererFormat preferredFormat]; f.scale = 3;
+    return [[[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(d, d) format:f] imageWithActions:^(__unused UIGraphicsImageRendererContext *ctx) {
+        [bg setFill]; [[UIBezierPath bezierPathWithOvalInRect:CGRectMake(0, 0, d, d)] fill];
+        UIImage *s = [[UIImage systemImageNamed:sym withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:19 weight:UIImageSymbolWeightSemibold]] imageWithTintColor:UIColor.whiteColor renderingMode:UIImageRenderingModeAlwaysOriginal];
+        [s drawInRect:CGRectMake((d - s.size.width) / 2, (d - s.size.height) / 2, s.size.width, s.size.height)];
+    }];
+}
 static UIImage *MenuIconFor(NSDictionary *it) {
-    static NSDictionary *c; static dispatch_once_t o;
-    dispatch_once(&o, ^{ c = @{@"photos": MI(photos), @"camera": MI(camera), @"cash": MI(cash), @"stickers": MI(stickers), @"audio": MI(audio), @"music": MI(music),
-                                    @"images": MI(images), @"memoji": MI(memoji), @"touch": MI(touch)}; });
+    static NSDictionary *nano, *ios26; static dispatch_once_t o;
+    dispatch_once(&o, ^{ nano = @{@"photos": MI(photos), @"camera": MI(camera), @"cash": MI(cash), @"stickers": MI(stickers), @"audio": MI(audio), @"music": MI(music),
+                                    @"images": MI(images), @"memoji": MI(memoji), @"touch": MI(touch)};
+                         ios26 = @{@"photos": MI26(photos), @"camera": MI26(camera), @"cash": MI26(cash), @"stickers": MI26(stickers), @"audio": MI26(audio), @"music": MI26(music),
+                                    @"images": MI26(images), @"memoji": MI26(memoji), @"touch": MI26(touch)}; });
+    NSInteger style = MenuIconStyle();
+    if (style == 2 && it[@"icon"]) return nil;   // iOS 16: keep the icons Messages gives each app (Nano if an app has none)
+    NSDictionary *c = style == 1 ? ios26 : nano;
+    if (style == 1 && it[@"filevoice"]) return FlatCircleIcon(@"waveform", UIColor.systemIndigoColor);
     if (it[@"camera"]) return c[@"camera"];
     NSString *n = [it[@"name"] lowercaseString];
     if (!n.length || [n containsString:@"google"] || [n containsString:@"spotify"]) return nil;
@@ -513,7 +533,7 @@ static NSArray *MenuItems(void) {
     iv.layer.cornerRadius = 22; iv.clipsToBounds = YES;
     UIImage *mine = MenuIconFor(it);
     if (mine) iv.image = mine;
-    else if (it[@"camera"]) { iv.contentMode = UIViewContentModeCenter; iv.backgroundColor = [UIColor colorWithWhite:0.25 alpha:1];
+    else if (it[@"camera"]) { iv.contentMode = UIViewContentModeCenter; iv.backgroundColor = MenuIconStyle() == 2 ? [UIColor colorWithWhite:0.56 alpha:1] : [UIColor colorWithWhite:0.25 alpha:1];
         iv.image = [[UIImage systemImageNamed:@"camera.fill" withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:18 weight:UIImageSymbolWeightSemibold]] imageWithTintColor:UIColor.whiteColor renderingMode:UIImageRenderingModeAlwaysOriginal]; }
     iv.userInteractionEnabled = NO;
     [row addSubview:iv];
@@ -5193,7 +5213,7 @@ static NSArray *FeatRows(void) {   // key, title, icon, color, footer
 }
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tv { return 1 + FeatRows().count; }
 - (NSInteger)tableView:(UITableView *)tv numberOfRowsInSection:(NSInteger)s {
-    if (s == 0) return 1;
+    if (s == 0) return 2;
     NSString *k = FeatRows()[s - 1][0];
     if ([k isEqualToString:@"lock"] && Opt(@"lock")) return 3;
     if ([k isEqualToString:@"spell"] && Opt(@"spell")) return 2;
@@ -5205,13 +5225,33 @@ static NSArray *FeatRows(void) {   // key, title, icon, color, footer
     return 1;
 }
 - (NSString *)tableView:(UITableView *)tv titleForFooterInSection:(NSInteger)s {
-    if (s == 0) return @"Animated frames around up to 3 people's photos. You can also hold a conversation and tap Set Frame.";
+    if (s == 0) return @"Contact Frames: animated frames around up to 3 people's photos (you can also hold a conversation and tap Set Frame). + Menu Icons: Nano glass, iOS 26 flat, or the iOS 16 app icons.";
     NSString *f = FeatRows()[s - 1][4];
     if ([FeatRows()[s - 1][0] isEqualToString:@"lock"]) f = [f stringByAppendingString:@" Lock Again: how long a chat stays open after you unlock it."];
     return f;
 }
 - (UITableViewCell *)tableView:(UITableView *)tv cellForRowAtIndexPath:(NSIndexPath *)ip {
     UITableViewCell *c = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleValue1 reuseIdentifier:nil];
+    if (ip.section == 0 && ip.row == 1) {
+        c.textLabel.text = @"+ Menu Icons"; c.selectionStyle = UITableViewCellSelectionStyleNone;
+        c.imageView.image = IconTile(@"plus", UIColor.systemBlueColor);
+        NSInteger cur = MenuIconStyle();
+        UIButton *b = [UIButton buttonWithType:UIButtonTypeSystem];
+        [b setTitle:[MenuIconStyles()[cur] stringByAppendingString:@" ▾"] forState:UIControlStateNormal]; b.titleLabel.font = [UIFont systemFontOfSize:17 weight:UIFontWeightMedium];
+        NSMutableArray *acts = [NSMutableArray array];
+        [MenuIconStyles() enumerateObjectsUsingBlock:^(NSString *st, NSUInteger i, __unused BOOL *stop) {
+            UIAction *a = [UIAction actionWithTitle:st image:nil identifier:nil handler:^(__unused UIAction *x) {
+                [[NSUserDefaults standardUserDefaults] setInteger:i forKey:@"m26.iconStyle"];
+                [b setTitle:[st stringByAppendingString:@" ▾"] forState:UIControlStateNormal]; [b sizeToFit];
+                [[[UISelectionFeedbackGenerator alloc] init] selectionChanged];
+            }];
+            if (i == (NSUInteger)cur) a.state = UIMenuElementStateOn;
+            [acts addObject:a];
+        }];
+        b.menu = [UIMenu menuWithTitle:@"+ menu icon style" children:acts]; b.showsMenuAsPrimaryAction = YES;
+        [b sizeToFit]; c.accessoryView = b;
+        return c;
+    }
     if (ip.section == 0) {
         c.textLabel.text = @"Contact Frames";
         c.imageView.image = IconTile(@"person.crop.circle.fill", UIColor.systemPurpleColor);
@@ -5327,6 +5367,7 @@ static NSArray *FeatRows(void) {   // key, title, icon, color, footer
 - (void)secs:(UISegmentedControl *)sg { [[NSUserDefaults standardUserDefaults] setInteger:[(NSNumber *)@[@30, @60, @90, @110][sg.selectedSegmentIndex] integerValue] forKey:@"m26.unsendSecs"]; }
 - (void)tableView:(UITableView *)tv didSelectRowAtIndexPath:(NSIndexPath *)ip {
     [tv deselectRowAtIndexPath:ip animated:YES];
+    if (ip.section == 0 && ip.row == 1) return;
     if (ip.section == 0) { [self.navigationController pushViewController:[[M26FramesVC alloc] initWithStyle:UITableViewStyleInsetGrouped] animated:YES]; return; }
     NSString *k = FeatRows()[ip.section - 1][0];
     if (ip.row == 1 && [k isEqualToString:@"lock"]) [self.navigationController pushViewController:[[M26LockListVC alloc] initWithStyle:UITableViewStyleInsetGrouped] animated:YES];
