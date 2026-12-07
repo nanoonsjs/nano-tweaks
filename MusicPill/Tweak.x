@@ -539,21 +539,21 @@ static const void *kMini = &kMini;
 // zeroed). When Music threw one of those views away (it does this in the background after a
 // while), the tweak's timers read the dead pointer and Music crashed in objc_msgSend. These keep
 // a weak reference instead: it turns into nil when the view goes away.
-@interface MPWeakBox : NSObject
+@interface MPAssocWeakRef : NSObject
 @property (nonatomic, weak) id obj;
 @end
-@implementation MPWeakBox
+@implementation MPAssocWeakRef
 @end
 static void MPWeakSet(id host, const void *key, id value) {
     if (!host) return;
-    MPWeakBox *b = nil;
-    if (value) { b = [MPWeakBox new]; b.obj = value; }
+    MPAssocWeakRef *b = nil;
+    if (value) { b = [MPAssocWeakRef new]; b.obj = value; }
     objc_setAssociatedObject(host, key, b, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 static id MPWeakGet(id host, const void *key) {
     if (!host) return nil;
     id v = objc_getAssociatedObject(host, key);
-    return [v isKindOfClass:[MPWeakBox class]] ? ((MPWeakBox *)v).obj : nil;
+    return [v isKindOfClass:[MPAssocWeakRef class]] ? ((MPAssocWeakRef *)v).obj : nil;
 }
 static const void *kBusy = &kBusy;
 static const void *kHome = &kHome;
