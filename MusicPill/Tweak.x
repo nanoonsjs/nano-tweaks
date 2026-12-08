@@ -3321,10 +3321,17 @@ static UIColor *ColorFromHex(NSString *h) {
     if (![[NSScanner scannerWithString:t] scanHexInt:&v]) return nil;
     return [UIColor colorWithRed:((v >> 16) & 0xFF) / 255.0 green:((v >> 8) & 0xFF) / 255.0 blue:(v & 0xFF) / 255.0 alpha:1];
 }
+static BOOL IsResetTint(UIColor *c);
 static BOOL IsMusicPink(UIColor *c) {
     CGFloat R, G, B, A;
     if (![c getRed:&R green:&G blue:&B alpha:&A]) return NO;
     return R > 0.8 && G < 0.45 && B > 0.2 && B < 0.6;
+}
+static BOOL IsResetTint(UIColor *c) {
+    if (!c || IsMusicPink(c) || [c isEqual:UIColor.labelColor]) return YES;
+    CGFloat R, G, B, A;
+    UIColor *rc = [c resolvedColorWithTraitCollection:[UITraitCollection traitCollectionWithUserInterfaceStyle:UIUserInterfaceStyleDark]];
+    return [rc getRed:&R green:&G blue:&B alpha:&A] && R > 0.9 && G > 0.9 && B > 0.9 && A > 0.9;
 }
 // iOS 27: the tab bar is blue but the rest of Music is monochrome (the player keeps blue). Custom: everything.
 static UIColor *WantedAccent(void) {
@@ -3353,7 +3360,7 @@ static void ApplyTabColor(UITabBar *tb) {
     gTabTinting = YES;
     if (want) {
         UIColor *last = objc_getAssociatedObject(tb, kTabLastSet);
-        if (![tb.tintColor isEqual:want] && (!tb.tintColor || IsMusicPink(tb.tintColor) || !last || [tb.tintColor isEqual:last])) { tb.tintColor = want; objc_setAssociatedObject(tb, kTabLastSet, want, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
+        if (![tb.tintColor isEqual:want] && (IsResetTint(tb.tintColor) || !last || [tb.tintColor isEqual:last])) { tb.tintColor = want; objc_setAssociatedObject(tb, kTabLastSet, want, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
         // Music may color the selected tab through its appearance too
         UITabBarAppearance *(^tint)(UITabBarAppearance *) = ^UITabBarAppearance *(UITabBarAppearance *a) {
             UITabBarAppearance *c = [a copy];
@@ -3447,7 +3454,7 @@ static void ApplyTabColorAll(void) {
 %hook UITabBar
 - (void)setTintColor:(UIColor *)c {
     UIColor *want = gTabTinting ? nil : WantedTabColor();
-    if (want && (!c || IsMusicPink(c))) {   // Music setting its pink back: remember it for "Pink", keep ours (other colors, e.g. LiquidAss's hover, pass)
+    if (want && IsResetTint(c)) {   // Music setting its pink back: remember it for "Pink", keep ours (other colors, e.g. LiquidAss's hover, pass)
         NSMutableDictionary *orig = objc_getAssociatedObject(self, kTabOrigTint);
         if (orig && c) orig[@"tint"] = c;
         %orig(want); return;
@@ -6817,8 +6824,21 @@ static void PositionQueueRow(UIScrollView *list) {
     BOOL atTop = list.contentOffset.y <= -list.adjustedContentInset.top + 1;
     // 1.14: worked out again whenever the list rests at its top (a header like "From <album>" / "Autoplaying" was cut off)
     if (hdr.window == w && atTop && !list.isTracking && !list.isDecelerating) {
-        CGFloat hTop = [hdr convertPoint:CGPointZero toView:nil].y - list.transform.ty;
-        CGFloat need = round(MAX(0, MIN(160, (anchor + QUEUE_EXTRA + 6) - (hTop - 10))));
+        // 1.15: measured from the header's first visible line of text ("From <album>"), not the header's box
+        CGFloat textTop = CGFLOAT_MAX;
+        NSMutableArray *hs = [NSMutableArray arrayWithObject:hdr]; int hg = 0;
+        while (hs.count && hg++ < 120) {
+            UIView *v = hs.lastObject; [hs removeLastObject];
+            if (v.hidden || v.alpha < 0.01 || (v.layer.mask && v != hdr && !v.layer.mask.contents && CGRectIsEmpty(v.layer.mask.frame))) continue;
+            BOOL text = ([v isKindOfClass:[UILabel class]] && ((UILabel *)v).text.length) || [NSStringFromClass(v.class) containsString:@"TextDrawing"];
+            if (text && v.bounds.size.height > 4) { textTop = MIN(textTop, [v convertPoint:CGPointZero toView:nil].y); continue; }
+            [hs addObjectsFromArray:v.subviews];
+        }
+        CGFloat curSh = list.transform.ty;
+        CGFloat need;
+        if (textTop < CGFLOAT_MAX) need = curSh + ((anchor + QUEUE_EXTRA + 10) - textTop);
+        else { CGFloat hTop = [hdr convertPoint:CGPointZero toView:nil].y - curSh; need = (anchor + QUEUE_EXTRA + 6) - (hTop - 10); }
+        need = round(MAX(0, MIN(160, need)));
         if (!shN || fabs(shN.doubleValue - need) > 1) {
             shN = @(need);
             objc_setAssociatedObject(list, &gQueueShiftKey, shN, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -7062,7 +7082,7 @@ static void NotPlayingBlock(UIView *mini) {
 }
 
 // ---- Full player, iOS 26 details ----
-static UIColor *MusicPink(void) { return WantedTabColor() ?: [UIColor colorWithRed:0.98 green:0.24 blue:0.37 alpha:1]; }
+static UIColor *MusicPink(void) { return WantedAccent() ?: [UIColor colorWithRed:0.98 green:0.24 blue:0.37 alpha:1]; }
 // Music's player looks different with Increase Contrast: pink accents there;
 // otherwise iOS 26's plain look (white star, Music's own artist colour).
 static BOOL HighContrast(void) {
@@ -7612,7 +7632,7 @@ static void StartWatchdog(void) {
         // 1.14: iOS 27 accent: Music is monochrome, the player keeps blue (star, •••, artist)
         { UIViewController *pv = PresentedPlayer(root); static char kPlayerTinted;
           if (pv.viewIfLoaded) {
-              UIColor *pt = gTabColorMode == 1 ? WantedTabColor() : nil;
+              UIColor *pt = nil;   // 1.15: the player follows the monochrome look too
               if (pt && ![pv.view.tintColor isEqual:pt]) { pv.view.tintColor = pt; objc_setAssociatedObject(pv.view, &kPlayerTinted, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
               else if (!pt && objc_getAssociatedObject(pv.view, &kPlayerTinted)) { pv.view.tintColor = nil; objc_setAssociatedObject(pv.view, &kPlayerTinted, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
           } }
