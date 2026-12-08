@@ -599,6 +599,7 @@ static BOOL PrefBool(NSDictionary *file, NSString *key, BOOL def) {
 
 static int gPlayerStyle = 0;
 static int gTabColorMode = 0;
+static BOOL gTouchDown; static CFTimeInterval gTouchUpAt;   // 1.16: a finger on screen (LiquidAss hover)
 static NSString *gTabCustomHex;
 static void ApplyTabColorAll(void);
 static UIColor *WantedTabColor(void);
@@ -913,6 +914,13 @@ static __weak UIView *gMotionTapPage;
 }
 - (void)sendEvent:(UIEvent *)e {
     if (e.type == UIEventTypeTouches) {
+        BOOL down = NO;
+        for (UITouch *t in e.allTouches) if (t.phase != UITouchPhaseEnded && t.phase != UITouchPhaseCancelled) down = YES;
+        if (gTouchDown && !down) {
+            gTouchUpAt = CACurrentMediaTime();
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.6 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ if (gTabColorMode) ApplyTabColorAll(); });
+        }
+        gTouchDown = down;
         UITouch *t0 = e.allTouches.anyObject;
         if (t0.phase == UITouchPhaseBegan) {
             UIView *mpg = gMotionTapPage;
@@ -3360,7 +3368,8 @@ static void ApplyTabColor(UITabBar *tb) {
     gTabTinting = YES;
     if (want) {
         UIColor *last = objc_getAssociatedObject(tb, kTabLastSet);
-        if (![tb.tintColor isEqual:want] && (IsResetTint(tb.tintColor) || !last || [tb.tintColor isEqual:last])) { tb.tintColor = want; objc_setAssociatedObject(tb, kTabLastSet, want, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
+        BOOL fingerUp = !gTouchDown && CACurrentMediaTime() - gTouchUpAt > 0.5;   // never during LiquidAss's hover
+        if (![tb.tintColor isEqual:want] && (!tb.tintColor || IsMusicPink(tb.tintColor) || !last || [tb.tintColor isEqual:last] || (fingerUp && IsResetTint(tb.tintColor)))) { tb.tintColor = want; objc_setAssociatedObject(tb, kTabLastSet, want, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
         // Music may color the selected tab through its appearance too
         UITabBarAppearance *(^tint)(UITabBarAppearance *) = ^UITabBarAppearance *(UITabBarAppearance *a) {
             UITabBarAppearance *c = [a copy];
@@ -3454,7 +3463,7 @@ static void ApplyTabColorAll(void) {
 %hook UITabBar
 - (void)setTintColor:(UIColor *)c {
     UIColor *want = gTabTinting ? nil : WantedTabColor();
-    if (want && IsResetTint(c)) {   // Music setting its pink back: remember it for "Pink", keep ours (other colors, e.g. LiquidAss's hover, pass)
+    if (want && (!c || IsMusicPink(c))) {   // Music setting its pink back: remember it for "Pink", keep ours (other colors, e.g. LiquidAss's hover, pass)
         NSMutableDictionary *orig = objc_getAssociatedObject(self, kTabOrigTint);
         if (orig && c) orig[@"tint"] = c;
         %orig(want); return;
@@ -5638,57 +5647,139 @@ static UIImage *ArtistPhotoIn(UIView *container, CGFloat W) {
     return best;
 }
 static const void *kArtistTint = &kArtistTint;
+// 1.16: iOS 27 artist / album pages: the whole page takes a deep color from the photo / cover,
+// the header fades into it, and the artist's name is drawn like a logo in the photo's vivid color.
+static const void *kPageOrigBG = &kPageOrigBG;
+static const void *kPageCellsAt = &kPageCellsAt;
+static const void *kCellCleared = &kCellCleared;
+static UIColor *DeepColorFrom(UIColor *c) {
+    CGFloat h, sat, br, a;
+    if (![c getHue:&h saturation:&sat brightness:&br alpha:&a]) return [UIColor colorWithWhite:0.14 alpha:1];
+    if (sat < 0.12) return [UIColor colorWithWhite:MAX(0.12, MIN(0.2, br * 0.3)) alpha:1];
+    return [UIColor colorWithHue:h saturation:MIN(0.7, MAX(0.38, sat * 0.9)) brightness:0.3 alpha:1];
+}
+static BOOL DarkOpaque(UIColor *c) {
+    if (!c) return NO;
+    CGFloat R, G, B, A;
+    UIColor *rc = [c resolvedColorWithTraitCollection:[UITraitCollection traitCollectionWithUserInterfaceStyle:UIUserInterfaceStyleDark]];
+    if (![rc getRed:&R green:&G blue:&B alpha:&A]) { CGFloat w; if (![rc getWhite:&w alpha:&A]) return NO; R = G = B = w; }
+    return A > 0.85 && (0.299 * R + 0.587 * G + 0.114 * B) < 0.16;
+}
+static void ClearDarkBacking(UIView *v, CGFloat minW, int depth) {
+    if (!v || depth > 3) return;
+    for (UIView *s in v.subviews) {
+        if ([s isKindOfClass:[UIImageView class]] || [s isKindOfClass:[UILabel class]] || s.tag == ARTIST_TAG) continue;
+        if (s.bounds.size.width >= minW * 0.9 && DarkOpaque(s.backgroundColor)) s.backgroundColor = UIColor.clearColor;
+        if ([s isKindOfClass:[UIScrollView class]] && DarkOpaque(s.backgroundColor)) s.backgroundColor = UIColor.clearColor;
+        ClearDarkBacking(s, minW, depth + 1);
+    }
+}
+static void PageTint(UIScrollView *cv, UIColor *bg) {
+    if (!cv) return;
+    if (bg) {
+        if (!objc_getAssociatedObject(cv, kPageOrigBG)) objc_setAssociatedObject(cv, kPageOrigBG, cv.backgroundColor ?: (id)[NSNull null], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        if (![cv.backgroundColor isEqual:bg]) [UIView animateWithDuration:0.45 animations:^{ cv.backgroundColor = bg; }];
+        // the rows / shelves on the page: their own black backing has to go so the color shows
+        NSNumber *at = objc_getAssociatedObject(cv, kPageCellsAt);
+        if (at && CACurrentMediaTime() - at.doubleValue < 0.3) return;
+        objc_setAssociatedObject(cv, kPageCellsAt, @(CACurrentMediaTime()), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        for (UIView *c in cv.subviews) {
+            if (![c isKindOfClass:[UICollectionReusableView class]] && ![c isKindOfClass:[UITableViewCell class]] && ![c isKindOfClass:[UITableViewHeaderFooterView class]]) continue;
+            if (!objc_getAssociatedObject(c, kCellCleared)) {
+                objc_setAssociatedObject(c, kCellCleared, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                if ([c isKindOfClass:[UICollectionViewCell class]] && ((UICollectionViewCell *)c).backgroundConfiguration) ((UICollectionViewCell *)c).backgroundConfiguration = [UIBackgroundConfiguration clearConfiguration];
+                if ([c isKindOfClass:[UITableViewCell class]] && ((UITableViewCell *)c).backgroundConfiguration) ((UITableViewCell *)c).backgroundConfiguration = [UIBackgroundConfiguration clearConfiguration];
+            }
+            if (DarkOpaque(c.backgroundColor)) c.backgroundColor = UIColor.clearColor;
+            if ([c isKindOfClass:[UICollectionViewCell class]]) { UIView *bv = ((UICollectionViewCell *)c).backgroundView; if (DarkOpaque(bv.backgroundColor)) bv.backgroundColor = UIColor.clearColor; }
+            ClearDarkBacking(c, c.bounds.size.width, 0);
+        }
+    } else {
+        id o = objc_getAssociatedObject(cv, kPageOrigBG);
+        if (o) { cv.backgroundColor = [o isKindOfClass:[UIColor class]] ? o : nil; objc_setAssociatedObject(cv, kPageOrigBG, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
+    }
+}
+static UIScrollView *PageScrollOf(UIView *v) {
+    for (UIView *p = v.superview; p; p = p.superview) if ([p isKindOfClass:[UIScrollView class]] && p.bounds.size.height > 300) return (UIScrollView *)p;
+    return nil;
+}
 static void ArtistColors(UIView *ov, UIView *container, CGFloat W) {
-    UIButton *pb = (UIButton *)[ov viewWithTag:3], *st = (UIButton *)[ov viewWithTag:4], *ib = (UIButton *)[ov viewWithTag:5];
-    CAGradientLayer *wash = nil;
-    for (CALayer *l in ov.layer.sublayers) if ([l.name isEqualToString:@"mp.wash"]) wash = (CAGradientLayer *)l;
-    UIColor *c = nil;
-    if (gArtistColors) {
+    UILabel *nl = (UILabel *)[ov viewWithTag:1];
+    CAGradientLayer *fade = nil;
+    for (CALayer *l in [ov.layer.sublayers copy]) {
+        if ([l.name isEqualToString:@"mp.fade"]) fade = (CAGradientLayer *)l;
+        if ([l.name isEqualToString:@"mp.wash"]) [l removeFromSuperlayer];   // 1.10's wash: gone
+    }
+    UIColor *vivid = nil, *deep = nil;
+    if (gArtistColors && !HighContrast()) {
         UIImage *img = ArtistPhotoIn(container, W);
         if (!img && container.superview) img = ArtistPhotoIn(container.superview, W);
         NSArray *cached = objc_getAssociatedObject(ov, kArtistTint);
-        if (img && cached.count == 2 && cached[0] == img) c = cached[1];
-        else if (img) { c = VividColorOf(img); if (c) objc_setAssociatedObject(ov, kArtistTint, @[img, c], OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
+        if (img && cached.count == 3 && cached[0] == img) { vivid = cached[1]; deep = cached[2]; }
+        else if (img) {
+            vivid = VividColorOf(img); UIColor *main = MainColorOf(img) ?: vivid;
+            deep = DeepColorFrom(main);
+            if (vivid && deep) objc_setAssociatedObject(ov, kArtistTint, @[img, vivid, deep], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
     }
-    UIColor *cur = objc_getAssociatedObject(pb, kArtistTint);
-    if ((c == nil && cur == nil) || [c isEqual:cur]) { if (wash) { [CATransaction begin]; [CATransaction setDisableActions:YES]; wash.frame = ov.bounds; [CATransaction commit]; } return; }
-    objc_setAssociatedObject(pb, kArtistTint, c, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    if (!c) {
-        [wash removeFromSuperlayer];
-        [UIView animateWithDuration:0.35 animations:^{ pb.backgroundColor = UIColor.whiteColor; pb.tintColor = UIColor.blackColor; }];
-        for (UIButton *b in @[st ?: [UIButton new], ib ?: [UIButton new]]) for (UIView *d in b.subviews) for (CALayer *l in [d.layer.sublayers copy]) if ([l.name isEqualToString:@"mp.tint"]) [l removeFromSuperlayer];
-        return;
+    UIScrollView *cv = PageScrollOf(container);
+    PageTint(cv, deep);
+    UIColor *end = deep ?: UIColor.blackColor;
+    NSArray *fc = @[(id)[end colorWithAlphaComponent:0].CGColor, (id)[end colorWithAlphaComponent:0.55].CGColor, (id)end.CGColor];
+    if (fade && ![objc_getAssociatedObject(fade, kArtistTint) isEqual:end]) {
+        objc_setAssociatedObject(fade, kArtistTint, end, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        CABasicAnimation *a = [CABasicAnimation animationWithKeyPath:@"colors"]; a.fromValue = fade.colors; a.toValue = fc; a.duration = 0.45;
+        fade.colors = fc; [fade addAnimation:a forKey:@"tint"];
     }
-    CGFloat h, sat, br, a;
-    [c getHue:&h saturation:&sat brightness:&br alpha:&a];
-    // the buttons: the artist's color, bright enough to read on black
-    UIColor *btn = sat < 0.12 ? [UIColor colorWithWhite:MAX(0.78, br) alpha:1] : [UIColor colorWithHue:h saturation:MIN(0.85, MAX(0.45, sat)) brightness:MAX(0.72, br) alpha:1];
-    CGFloat R, G, B; [btn getRed:&R green:&G blue:&B alpha:&a];
-    BOOL light = (0.299 * R + 0.587 * G + 0.114 * B) > 0.62;
-    // the wash behind the name: a deeper shade of the same color
-    UIColor *deep = sat < 0.12 ? [UIColor colorWithWhite:0.35 alpha:1] : [UIColor colorWithHue:h saturation:MIN(0.9, sat + 0.1) brightness:MIN(0.55, MAX(0.35, br * 0.7)) alpha:1];
-    if (!wash) {
-        wash = [CAGradientLayer layer]; wash.name = @"mp.wash";
-        CALayer *fade = nil; for (CALayer *l in ov.layer.sublayers) if ([l.name isEqualToString:@"mp.fade"]) fade = l;
-        if (fade) [ov.layer insertSublayer:wash above:fade]; else [ov.layer insertSublayer:wash atIndex:0];
-        wash.opacity = 0;
+    // The name like an artist logo: heavy, all caps, in the photo's vivid color (white if it wouldn't read)
+    UIColor *nameColor = UIColor.whiteColor;
+    if (vivid && deep) {
+        CGFloat h, sat, br, a, dh, ds, db;
+        [vivid getHue:&h saturation:&sat brightness:&br alpha:&a]; [deep getHue:&dh saturation:&ds brightness:&db alpha:&a];
+        CGFloat hueGap = fabs(h - dh); hueGap = MIN(hueGap, 1 - hueGap);
+        if (sat > 0.3 && (hueGap > 0.08 || ds < 0.15)) nameColor = [UIColor colorWithHue:h saturation:MIN(0.9, sat) brightness:MAX(0.82, br) alpha:1];
     }
-    [CATransaction begin]; [CATransaction setDisableActions:YES];
-    wash.frame = ov.bounds;
-    wash.colors = @[(id)[deep colorWithAlphaComponent:0].CGColor, (id)[deep colorWithAlphaComponent:0.55].CGColor, (id)[deep colorWithAlphaComponent:0.6].CGColor, (id)[deep colorWithAlphaComponent:0].CGColor];
-    wash.locations = @[@0.15, @0.55, @0.8, @1];
-    [CATransaction commit];
-    CABasicAnimation *fa = [CABasicAnimation animationWithKeyPath:@"opacity"]; fa.fromValue = @(wash.opacity); fa.toValue = @1; fa.duration = 0.45;
-    wash.opacity = 1; [wash addAnimation:fa forKey:@"in"];
-    [UIView animateWithDuration:0.45 animations:^{ pb.backgroundColor = btn; pb.tintColor = light ? UIColor.blackColor : UIColor.whiteColor; }];
-    for (UIButton *b in @[st ?: [UIButton new], ib ?: [UIButton new]]) {
-        UIView *d = b.subviews.firstObject;
-        if (!d || d == b.imageView) continue;
-        CALayer *t = nil; for (CALayer *l in d.layer.sublayers) if ([l.name isEqualToString:@"mp.tint"]) t = l;
-        if (!t) { t = [CALayer layer]; t.name = @"mp.tint"; [d.layer addSublayer:t]; }
-        t.frame = d.bounds; t.cornerRadius = d.bounds.size.width / 2;
-        t.backgroundColor = [btn colorWithAlphaComponent:0.38].CGColor;
+    BOOL logo = deep != nil;
+    if ([objc_getAssociatedObject(nl, kArtistTint) boolValue] != logo || ![nl.textColor isEqual:nameColor]) {
+        objc_setAssociatedObject(nl, kArtistTint, @(logo), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        UIFont *f = [UIFont systemFontOfSize:44 weight:UIFontWeightBold];
+        if (logo) {
+            UIFont *b = [UIFont systemFontOfSize:48 weight:UIFontWeightBlack];
+            UIFontDescriptor *d = [b.fontDescriptor fontDescriptorByAddingAttributes:@{UIFontDescriptorTraitsAttribute: @{UIFontWidthTrait: @(-0.4), UIFontWeightTrait: @(UIFontWeightBlack)}}];
+            f = d ? [UIFont fontWithDescriptor:d size:48] : b;
+        }
+        [UIView transitionWithView:nl duration:0.35 options:UIViewAnimationOptionTransitionCrossDissolve animations:^{ nl.font = f; nl.textColor = nameColor; } completion:nil];
     }
+    NSString *shown = logo ? nl.text.uppercaseString : nl.text;
+    if (logo && ![nl.text isEqualToString:shown]) nl.text = shown;
+}
+// 1.16: album pages get the same deep page color from their cover (iOS 26.4 / 27)
+static void AlbumColors(UIView *rowParent) {
+    UIScrollView *cv = nil;
+    for (UIView *p = rowParent; p; p = p.superview) if ([p isKindOfClass:[UIScrollView class]] && p.bounds.size.height > 300) { cv = (UIScrollView *)p; break; }
+    if (!cv) return;
+    UIColor *deep = nil;
+    if (gArtistColors && !HighContrast()) {
+        // the cover: the biggest square picture near the top of the page
+        UIImage *img = nil; CGFloat area = 0; CGFloat W = cv.bounds.size.width;
+        NSMutableArray *st = [NSMutableArray arrayWithObject:cv]; int g = 0;
+        while (st.count && g++ < 600) {
+            UIView *v = st.lastObject; [st removeLastObject];
+            if (v.hidden) continue;
+            if ([v isKindOfClass:[UIImageView class]] && ((UIImageView *)v).image) {
+                CGSize z = v.bounds.size;
+                CGRect f = [v convertRect:v.bounds toView:cv];
+                if (z.width >= W * 0.45 && fabs(z.width - z.height) < z.width * 0.1 && f.origin.y < cv.contentOffset.y + 700 && z.width * z.height > area) { area = z.width * z.height; img = ((UIImageView *)v).image; }
+                continue;
+            }
+            [st addObjectsFromArray:v.subviews];
+        }
+        NSArray *cached = objc_getAssociatedObject(cv, kArtistTint);
+        if (img && cached.count == 2 && cached[0] == img) deep = cached[1];
+        else if (img) { UIColor *m = MainColorOf(img); if (m) { deep = DeepColorFrom(m); objc_setAssociatedObject(cv, kArtistTint, @[img, deep], OBJC_ASSOCIATION_RETAIN_NONATOMIC); } }
+        else if (cached.count == 2) deep = cached[1];   // cover scrolled away: keep the color
+    }
+    PageTint(cv, deep);
 }
 static void ArtistTick(UIView *play) {
     if (!play.window || !InPageList(play)) return;
@@ -5825,7 +5916,7 @@ static void ArtistTick(UIView *play) {
     // Learn the page's About (and take it off the bottom of the page).
     { static CFTimeInterval lastAbout; if (CACurrentMediaTime() - lastAbout > 1.5) { lastAbout = CACurrentMediaTime(); @try { AboutScan(container, NO); } @catch (__unused id e) {} } }
     UILabel *l = (UILabel *)[ov viewWithTag:1];
-    if (![l.text isEqualToString:nameText]) l.text = nameText;
+    { NSString *nt = [objc_getAssociatedObject(l, kArtistTint) boolValue] ? nameText.uppercaseString : nameText; if (![l.text isEqualToString:nt]) l.text = nt; }
     UIButton *pb = (UIButton *)[ov viewWithTag:3];
     UIView *g = GlyphIn(play, 0);
     BOOL pausing = [g isKindOfClass:[UIImageView class]] && [((UIImageView *)g).image.description containsString:@"pause"];
@@ -6565,7 +6656,7 @@ static void FloatTick(UIWindow *w) {
     static __weak UIView *favMore;
     if (artist && more && more != favMore) { favMore = more; @try { RefreshArtistFav(); } @catch (__unused id e) {} }
     if (!album && !artist && more) GlassCircleFor((UIControl *)more, TOPBTN);
-    if (gRowParent && gRowParent.window == w) RedToWhite(gRowParent);
+    if (gRowParent && gRowParent.window == w) { RedToWhite(gRowParent); @try { AlbumColors(gRowParent); } @catch (__unused id e) {} }
     gFloatDebug = [NSString stringWithFormat:@"motion: %@ | upnext: %@ | search: %@ | artist: %@ | share: %@ | red: %@ | %lu icons back=%@ more=%@ dl=%@ | %@", gMotionDebug, gUpNextDebug, gSearchDebug, gArtistDebug, gShareDebug, gRedDebug, (unsigned long)found.count, NSStringFromClass([back class]), NSStringFromClass([more class]), NSStringFromClass([dl class]), [dbg componentsJoinedByString:@" "]];
 }
 

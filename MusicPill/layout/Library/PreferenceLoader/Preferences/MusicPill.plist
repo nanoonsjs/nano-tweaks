@@ -341,7 +341,7 @@
 			<key>key</key>
 			<string>artistcolors</string>
 			<key>label</key>
-			<string>Artist Page Colors (iOS 27)</string>
+			<string>Artist &amp; Album Page Colors (iOS 27)</string>
 		</dict>
 		<dict>
 			<key>PostNotification</key>
