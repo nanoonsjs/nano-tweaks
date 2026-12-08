@@ -187,9 +187,9 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>footerText</key>
-			<string>The color of the selected tab. Pink is Music's own, Blue is iOS 27's. Custom uses the hex color below (like #FF9500).</string>
+			<string>Music's accent color: the tab bar and everything Music colors pink. Pink is Music's own, Blue is iOS 27's. Custom uses the hex color below (like #FF9500).</string>
 			<key>label</key>
-			<string>Tab Bar Color</string>
+			<string>Tab Bar &amp; Accent Color</string>
 		</dict>
 		<dict>
 			<key>PostNotification</key>

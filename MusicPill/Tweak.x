@@ -600,7 +600,10 @@ static BOOL PrefBool(NSDictionary *file, NSString *key, BOOL def) {
 static int gPlayerStyle = 0;
 static int gTabColorMode = 0;
 static NSString *gTabCustomHex;
-static void ApplyTabColorAll(void);   // 0 = follow Increase Contrast, 1 = pink accents, 2 = standard (white)
+static void ApplyTabColorAll(void);
+static UIColor *WantedTabColor(void);
+static const void *kWinOrigTint = &kWinOrigTint;
+static BOOL gWinTinting;   // 0 = follow Increase Contrast, 1 = pink accents, 2 = standard (white)
 // 1.7: no Pill Glass slider: LiquidAss's own glass (its blur setting applies) when it's there and NanoGlass is on, else the tinted pill
 #define gPillGlass (MPLGClass() ? 0.0 : 1.0)
 @class UIVisualEffectView; static void PillGlassLevel(UIVisualEffectView *g); static void MPGlassRefreshAll(void);
@@ -900,6 +903,12 @@ static void ZoomPop(UINavigationController *nav, UIView *oldSnap, CGRect full, U
 static CFTimeInterval gMotionTapAt;          // last tap on an album page that has a cover video
 static __weak UIView *gMotionTapPage;
 %hook UIWindow
+// 1.12: Blue / Custom recolor all of Music (its pink comes from the window's tint)
+- (void)setTintColor:(UIColor *)c {
+    UIColor *want = gWinTinting ? nil : WantedTabColor();
+    if (want) { if (c && ![c isEqual:want]) objc_setAssociatedObject(self, kWinOrigTint, c, OBJC_ASSOCIATION_RETAIN_NONATOMIC); %orig(want); return; }
+    %orig;
+}
 - (void)sendEvent:(UIEvent *)e {
     if (e.type == UIEventTypeTouches) {
         UITouch *t0 = e.allTouches.anyObject;
@@ -3352,7 +3361,20 @@ static void ApplyTabColor(UITabBar *tb) {
     }
     gTabTinting = NO;
 }
+static void ApplyWindowTint(UIWindow *w) {
+    UIColor *want = WantedTabColor();
+    gWinTinting = YES;
+    if (want) {
+        if (!objc_getAssociatedObject(w, kWinOrigTint)) objc_setAssociatedObject(w, kWinOrigTint, w.tintColor ?: [NSNull null], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        if (![w.tintColor isEqual:want]) w.tintColor = want;
+    } else {
+        id o = objc_getAssociatedObject(w, kWinOrigTint);
+        if (o) { w.tintColor = [o isKindOfClass:[UIColor class]] ? o : nil; objc_setAssociatedObject(w, kWinOrigTint, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
+    }
+    gWinTinting = NO;
+}
 static void ApplyTabColorAll(void) {
+    for (UIWindow *w in UIApplication.sharedApplication.windows) { @try { ApplyWindowTint(w); } @catch (__unused id e) {} }
     if (gLastTabBar) { ApplyTabColor(gLastTabBar); [gLastTabBar setNeedsLayout]; }
 }
 
@@ -3384,7 +3406,7 @@ static void ApplyTabColorAll(void) {
 - (void)layoutSubviews {
     %orig;
     gLastTabBar = self;
-    if (gTabColorMode || objc_getAssociatedObject(self, kTabOrigTint)) { @try { ApplyTabColor(self); } @catch (__unused id e) {} }
+    if (gTabColorMode || objc_getAssociatedObject(self, kTabOrigTint)) { @try { ApplyTabColor(self); if (self.window) ApplyWindowTint(self.window); } @catch (__unused id e) {} }
     if (objc_getAssociatedObject(self, kBusy)) return;
     objc_setAssociatedObject(self, kBusy, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     __weak UITabBar *weak = self;
@@ -6954,7 +6976,7 @@ static void NotPlayingBlock(UIView *mini) {
 }
 
 // ---- Full player, iOS 26 details ----
-static UIColor *MusicPink(void) { return [UIColor colorWithRed:0.98 green:0.24 blue:0.37 alpha:1]; }
+static UIColor *MusicPink(void) { return WantedTabColor() ?: [UIColor colorWithRed:0.98 green:0.24 blue:0.37 alpha:1]; }
 // Music's player looks different with Increase Contrast: pink accents there;
 // otherwise iOS 26's plain look (white star, Music's own artist colour).
 static BOOL HighContrast(void) {
