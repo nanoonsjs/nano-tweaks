@@ -602,6 +602,8 @@ static int gTabColorMode = 0;
 static NSString *gTabCustomHex;
 static void ApplyTabColorAll(void);
 static UIColor *WantedTabColor(void);
+static UIColor *WantedAccent(void);
+static BOOL IsMusicPink(UIColor *c);
 static const void *kWinOrigTint = &kWinOrigTint;
 static BOOL gWinTinting;   // 0 = follow Increase Contrast, 1 = pink accents, 2 = standard (white)
 // 1.7: no Pill Glass slider: LiquidAss's own glass (its blur setting applies) when it's there and NanoGlass is on, else the tinted pill
@@ -905,8 +907,8 @@ static __weak UIView *gMotionTapPage;
 %hook UIWindow
 // 1.12: Blue / Custom recolor all of Music (its pink comes from the window's tint)
 - (void)setTintColor:(UIColor *)c {
-    UIColor *want = gWinTinting ? nil : WantedTabColor();
-    if (want) { if (c && ![c isEqual:want]) objc_setAssociatedObject(self, kWinOrigTint, c, OBJC_ASSOCIATION_RETAIN_NONATOMIC); %orig(want); return; }
+    UIColor *want = gWinTinting ? nil : WantedAccent();
+    if (want && (!c || IsMusicPink(c))) { if (c) objc_setAssociatedObject(self, kWinOrigTint, c, OBJC_ASSOCIATION_RETAIN_NONATOMIC); %orig(want); return; }
     %orig;
 }
 - (void)sendEvent:(UIEvent *)e {
@@ -3319,12 +3321,23 @@ static UIColor *ColorFromHex(NSString *h) {
     if (![[NSScanner scannerWithString:t] scanHexInt:&v]) return nil;
     return [UIColor colorWithRed:((v >> 16) & 0xFF) / 255.0 green:((v >> 8) & 0xFF) / 255.0 blue:(v & 0xFF) / 255.0 alpha:1];
 }
+static BOOL IsMusicPink(UIColor *c) {
+    CGFloat R, G, B, A;
+    if (![c getRed:&R green:&G blue:&B alpha:&A]) return NO;
+    return R > 0.8 && G < 0.45 && B > 0.2 && B < 0.6;
+}
+// iOS 27: the tab bar is blue but the rest of Music is monochrome (the player keeps blue). Custom: everything.
+static UIColor *WantedAccent(void) {
+    if (gTabColorMode == 1) return UIColor.labelColor;
+    return WantedTabColor();
+}
 static UIColor *WantedTabColor(void) {
     if (gTabColorMode == 1) return [UIColor colorWithRed:0.29 green:0.62 blue:0.98 alpha:1];   // iOS 27's tab bar blue
     if (gTabColorMode == 2) return ColorFromHex(gTabCustomHex.length ? gTabCustomHex : @"#FF9500");
     return nil;
 }
 static const void *kTabOrigTint = &kTabOrigTint;
+static const void *kTabLastSet = &kTabLastSet;
 static BOOL gTabTinting;
 static void ApplyTabColor(UITabBar *tb) {
     if (!tb) return;
@@ -3339,7 +3352,8 @@ static void ApplyTabColor(UITabBar *tb) {
     }
     gTabTinting = YES;
     if (want) {
-        if (![tb.tintColor isEqual:want]) tb.tintColor = want;
+        UIColor *last = objc_getAssociatedObject(tb, kTabLastSet);
+        if (![tb.tintColor isEqual:want] && (!tb.tintColor || IsMusicPink(tb.tintColor) || !last || [tb.tintColor isEqual:last])) { tb.tintColor = want; objc_setAssociatedObject(tb, kTabLastSet, want, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
         // Music may color the selected tab through its appearance too
         UITabBarAppearance *(^tint)(UITabBarAppearance *) = ^UITabBarAppearance *(UITabBarAppearance *a) {
             UITabBarAppearance *c = [a copy];
@@ -3350,14 +3364,17 @@ static void ApplyTabColor(UITabBar *tb) {
             }
             return c;
         };
+        // only where Music itself colors the selected tab (else LiquidAss's hover can't recolor tabs)
+        UITabBarAppearance *os = orig[@"std"], *oe = orig[@"edge"];
         UIColor *cur = tb.standardAppearance.stackedLayoutAppearance.selected.iconColor;
-        if (tb.standardAppearance && ![cur isEqual:want]) tb.standardAppearance = tint(tb.standardAppearance);
-        if (tb.scrollEdgeAppearance && ![tb.scrollEdgeAppearance.stackedLayoutAppearance.selected.iconColor isEqual:want]) tb.scrollEdgeAppearance = tint(tb.scrollEdgeAppearance);
+        if (os.stackedLayoutAppearance.selected.iconColor && tb.standardAppearance && ![cur isEqual:want]) tb.standardAppearance = tint(tb.standardAppearance);
+        if (oe.stackedLayoutAppearance.selected.iconColor && tb.scrollEdgeAppearance && ![tb.scrollEdgeAppearance.stackedLayoutAppearance.selected.iconColor isEqual:want]) tb.scrollEdgeAppearance = tint(tb.scrollEdgeAppearance);
     } else if (orig) {
         tb.tintColor = orig[@"tint"];
         if (orig[@"std"]) tb.standardAppearance = orig[@"std"];
         tb.scrollEdgeAppearance = orig[@"edge"];
         objc_setAssociatedObject(tb, kTabOrigTint, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(tb, kTabLastSet, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     gTabTinting = NO;
 }
@@ -3411,7 +3428,7 @@ static void ScopeChipContrast(UIWindow *w) {
     }
 }
 static void ApplyWindowTint(UIWindow *w) {
-    UIColor *want = WantedTabColor();
+    UIColor *want = WantedAccent();
     gWinTinting = YES;
     if (want) {
         if (!objc_getAssociatedObject(w, kWinOrigTint)) objc_setAssociatedObject(w, kWinOrigTint, w.tintColor ?: [NSNull null], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -3430,7 +3447,7 @@ static void ApplyTabColorAll(void) {
 %hook UITabBar
 - (void)setTintColor:(UIColor *)c {
     UIColor *want = gTabTinting ? nil : WantedTabColor();
-    if (want) {   // Music setting its pink back: remember it for "Pink", keep ours
+    if (want && (!c || IsMusicPink(c))) {   // Music setting its pink back: remember it for "Pink", keep ours (other colors, e.g. LiquidAss's hover, pass)
         NSMutableDictionary *orig = objc_getAssociatedObject(self, kTabOrigTint);
         if (orig && c) orig[@"tint"] = c;
         %orig(want); return;
@@ -6798,11 +6815,14 @@ static void PositionQueueRow(UIScrollView *list) {
     NSNumber *shN = objc_getAssociatedObject(list, &gQueueShiftKey);
     UIView *hdr = gQueueHeader;
     BOOL atTop = list.contentOffset.y <= -list.adjustedContentInset.top + 1;
-    if (!shN && hdr.window == w && atTop) {
+    // 1.14: worked out again whenever the list rests at its top (a header like "From <album>" / "Autoplaying" was cut off)
+    if (hdr.window == w && atTop && !list.isTracking && !list.isDecelerating) {
         CGFloat hTop = [hdr convertPoint:CGPointZero toView:nil].y - list.transform.ty;
-        CGFloat need = MAX(0, MIN(90, (anchor + QUEUE_EXTRA + 6) - (hTop - 10)));
-        shN = @(round(need));
-        objc_setAssociatedObject(list, &gQueueShiftKey, shN, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        CGFloat need = round(MAX(0, MIN(160, (anchor + QUEUE_EXTRA + 6) - (hTop - 10))));
+        if (!shN || fabs(shN.doubleValue - need) > 1) {
+            shN = @(need);
+            objc_setAssociatedObject(list, &gQueueShiftKey, shN, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
     }
     CGFloat sh = shN.doubleValue;
     if (fabs(list.transform.ty - sh) > 0.5) list.transform = CGAffineTransformMakeTranslation(0, sh);
@@ -7589,6 +7609,13 @@ static void StartWatchdog(void) {
         UIView *mini = tb ? MPWeakGet(tb, kMini) : nil;
         UIViewController *root = w.rootViewController;
         BOOL playerUp = PresentedPlayer(root) && !PresentedPlayer(root).isBeingDismissed;
+        // 1.14: iOS 27 accent: Music is monochrome, the player keeps blue (star, •••, artist)
+        { UIViewController *pv = PresentedPlayer(root); static char kPlayerTinted;
+          if (pv.viewIfLoaded) {
+              UIColor *pt = gTabColorMode == 1 ? WantedTabColor() : nil;
+              if (pt && ![pv.view.tintColor isEqual:pt]) { pv.view.tintColor = pt; objc_setAssociatedObject(pv.view, &kPlayerTinted, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
+              else if (!pt && objc_getAssociatedObject(pv.view, &kPlayerTinted)) { pv.view.tintColor = nil; objc_setAssociatedObject(pv.view, &kPlayerTinted, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
+          } }
 
         // Keep the pill small.
         if (gRound && mini && mini.window && !mini.hidden && mini.alpha >= 0.01 &&
