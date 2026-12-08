@@ -2470,6 +2470,7 @@ static void CompactPages(void);
 static void ApplyPageVisibility(void);
 static void StyleCopies(void);
 static int CurrentPage(void);
+static CGFloat PageAlphaFor(NSString *k);
 static void AddCopy(NSString *kind);
 static void PlacePresetButton(UIView *e);
 static void StyleBigModules(void);
@@ -3231,7 +3232,18 @@ static void ShapeModule(UIView *m, BOOL on) {
         BOOL full = v.bounds.size.width >= S.width * 0.9 && v.bounds.size.height >= S.height * 0.9;
         if (!full) continue;
         NSString *cn = NSStringFromClass(v.class);
-        if (v != m && ([cn containsString:@"Material"] || [cn containsString:@"Background"] || [cn containsString:@"VisualEffect"])) {
+        // 1.2.11: also the "on" fill (e.g. Dark Mode made tall): any full-size view that paints a background or has its own corners
+        CGFloat bgA = v.backgroundColor ? CGColorGetAlpha(v.backgroundColor.CGColor) : 0;
+        BOOL painted = bgA > 0.02 || v.layer.cornerRadius > 1 || [cn containsString:@"Highlight"] || [cn containsString:@"Selected"] || [cn containsString:@"Glow"];
+        if (v != m && !painted) for (CALayer *l in v.layer.sublayers) {
+            // a plain layer that fills the control (Apple draws some "on" states this way)
+            if (l.backgroundColor && CGColorGetAlpha(l.backgroundColor) > 0.02 && l.bounds.size.width >= S.width * 0.9 && l.bounds.size.height >= S.height * 0.9) {
+                if (fabs(l.cornerRadius - radius) > 0.5) l.cornerRadius = radius;
+                if (@available(iOS 13.0, *)) l.cornerCurve = kCACornerCurveContinuous;
+                l.masksToBounds = YES;
+            }
+        }
+        if (v != m && ([cn containsString:@"Material"] || [cn containsString:@"Background"] || [cn containsString:@"VisualEffect"] || painted)) {
             if (fabs(v.layer.cornerRadius - radius) > 0.5) v.layer.cornerRadius = radius;
             if (@available(iOS 13.0, *)) if (v.layer.cornerCurve != kCACornerCurveContinuous) v.layer.cornerCurve = kCACornerCurveContinuous;
             if (!v.clipsToBounds) v.clipsToBounds = YES;
@@ -3314,7 +3326,8 @@ static void GlowFor(UIView *e, NSString *ident, CGRect f, CGFloat radius) {
         [ring addAnimation:r forKey:@"breathe"];
         gw.alpha = 0;
         [e insertSubview:gw atIndex:0];
-        [UIView animateWithDuration:0.4 animations:^{ gw.alpha = 1; }];
+        CGFloat pa = PageAlphaFor(ident);
+        [UIView animateWithDuration:0.4 animations:^{ gw.alpha = pa; }];
     }
     for (CALayer *l in gw.layer.sublayers) { if ([l.name isEqualToString:@"ring"]) ring = (CAShapeLayer *)l; else if ([l.name isEqualToString:@"halo"]) halo = (CAShapeLayer *)l; }
     if (!CGRectEqualToRect(gw.frame, gf) || ![objc_getAssociatedObject(gw, kGridSize) isEqual:@(radius)]) {
@@ -3387,9 +3400,12 @@ static void UpdateEditUI(BOOL animated) {
         }
         if (!canRemove && mb) { [mb removeFromSuperview]; mb = nil; }
         CGPoint bc = CGPointMake(CGRectGetMinX(f) + MAX(6, inset), CGRectGetMinY(f) + MAX(6, inset));   // on the control's edge, not off in the corner
-        BOOL fresh = (h && h.alpha < 1) || (mb && mb.alpha < 1);
-        if (fresh) { if (h.alpha < 1) h.center = hc; if (mb.alpha < 1) { mb.center = bc; mb.transform = CGAffineTransformMakeScale(0.6, 0.6); } }
-        void (^place)(void) = ^{ h.center = hc; h.alpha = 1; mb.center = bc; mb.alpha = 1; mb.transform = CGAffineTransformIdentity; };
+        // 1.2.11: handles and badges of controls on other pages stay hidden (they used to peek in at the top)
+        CGFloat pa = PageAlphaFor(ident);
+        BOOL fresh = (h && h.alpha < pa - 0.01) || (mb && mb.alpha < pa - 0.01);
+        if (fresh) { if (h.alpha < pa - 0.01) h.center = hc; if (mb.alpha < pa - 0.01) { mb.center = bc; mb.transform = CGAffineTransformMakeScale(0.6, 0.6); } }
+        void (^place)(void) = ^{ h.center = hc; h.alpha = pa; mb.center = bc; mb.alpha = pa; mb.transform = CGAffineTransformIdentity; };
+        h.userInteractionEnabled = mb.userInteractionEnabled = pa > 0.5;
         if (animated || fresh) [UIView animateWithDuration:fresh ? 0.45 : 0.35 delay:fresh ? 0.08 : 0 usingSpringWithDamping:0.8 initialSpringVelocity:0 options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction animations:place completion:nil];
         else place();
     }
@@ -3416,6 +3432,7 @@ static void UpdateEditUI(BOOL animated) {
     e.hidden = sheet != nil;
     if (!sheet && e.superview.subviews.lastObject != e) [e.superview bringSubviewToFront:e];
     gEditDebug = [NSString stringWithFormat:@"editing mods=%lu saved=%lu", (unsigned long)mods.count, (unsigned long)SavedSizes().count];
+    @try { ApplyPageVisibility(); } @catch (__unused id ex) {}
 }
 
 static void EnterEdit(void) {
@@ -4390,6 +4407,16 @@ static void ApplyPageVisibility(void) {
     [CATransaction begin]; [CATransaction setDisableActions:YES];
     for (CALayer *l in g.layer.sublayers) { int q = [[l.name substringFromIndex:1] intValue]; l.opacity = on ? MAX(0, MIN(1, 1 - fabs(q - f) * 1.4)) : 1; }
     [CATransaction commit];
+}
+static CGFloat PageAlphaFor(NSString *k) {
+    UIScrollView *sv = CCScroll();
+    int n = PageCount();
+    if (!sv || !gEnabled || !gEditUI || n <= 1 || gClosing) return 1;
+    CGFloat o0 = PageOffset(0), ph = PageOffset(1) - o0;
+    if (ph <= 1) return 1;
+    CGFloat f = (sv.contentOffset.y - o0) / ph;
+    C26Rect r; int q = LayoutRectFor(k, &r) ? (int)r.origin.y / PAGE_ROWS : 0;
+    return MAX(0, MIN(1, 1 - fabs(q - f) * 1.4));
 }
 // the page icons on the right: tap one, or slide your finger along them
 @interface C26PageCtl : NSObject <UIGestureRecognizerDelegate>
