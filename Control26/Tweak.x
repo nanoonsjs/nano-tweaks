@@ -2472,6 +2472,7 @@ static void StyleCopies(void);
 static int CurrentPage(void);
 static CGFloat PageAlphaFor(NSString *k);
 static void AddCopy(NSString *kind);
+static void MoveToPage(NSString *ident, int page);
 static void PlacePresetButton(UIView *e);
 static void StyleBigModules(void);
 static void PlaceDots(void);
@@ -3055,9 +3056,13 @@ static void InstallMoveGesture(void) {
     if ([ident hasPrefix:@"copy:"]) { NSString *kind = [ident substringFromIndex:5]; [self closeSheet:nil]; dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ AddCopy(kind); }); return; }
     NSMutableArray *a = [IdList(@"orderedUserEnabledModuleIdentifiers") mutableCopy];
     if (![a containsObject:ident]) [a addObject:ident];
+    int page = CurrentPage();   // 1.2.12: the new control goes on the page you're editing, not page 1
     SetUserEnabled(a);
     [self closeSheet:nil];
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ RelayoutCC(); });
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        RelayoutCC();
+        if (page > 0) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ @try { MoveToPage(ident, page); } @catch (__unused id ex) {} });
+    });
 }
 @end
 
@@ -4200,6 +4205,32 @@ static void StyleCopies(void) {
         if (conn) { C26BigConn *c = (C26BigConn *)v; c.rows = (int)r.size.height; c.apple = realConn; [c refresh]; }
         else { C26BigPlayer *p = (C26BigPlayer *)v; int md = r.size.height >= 6 ? 6 : (r.size.height >= 4 ? 4 : 2); if (p.mode != md) { p.mode = md; [p setNeedsLayout]; objc_setAssociatedObject(p.play, kLastValue, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC); } [p refresh]; }
     }
+}
+// first free spot of this size on a page (ignoring one control, e.g. the one being placed)
+static BOOL FreeSpotOnPage(int page, C26Size sz, NSString *skip, int *ox, int *oy) {
+    BOOL occ[7][4]; memset(occ, 0, sizeof(occ));
+    for (NSString *k in ModuleMap()) {
+        C26Rect r;
+        if ([k isEqualToString:skip] || !LayoutRectFor(k, &r)) continue;
+        for (unsigned long long y = r.origin.y; y < r.origin.y + r.size.height; y++) for (unsigned long long x = r.origin.x; x < r.origin.x + r.size.width && x < 4; x++) { int yy = (int)y - page * PAGE_ROWS; if (yy >= 0 && yy < PAGE_ROWS) occ[yy][x] = YES; }
+    }
+    for (int y = 0; y + (int)sz.height <= PAGE_ROWS; y++) for (int x = 0; x + (int)sz.width <= 4; x++) {
+        BOOL ok = YES;
+        for (int yy = y; yy < y + (int)sz.height && ok; yy++) for (int xx = x; xx < x + (int)sz.width; xx++) if (occ[yy][xx]) { ok = NO; break; }
+        if (ok) { *ox = x; *oy = y; return YES; }
+    }
+    return NO;
+}
+// a control that landed on another page moves to the first free spot on this one
+static void MoveToPage(NSString *ident, int page) {
+    C26Rect r;
+    if (!LayoutRectFor(ident, &r) || (int)r.origin.y / PAGE_ROWS == page) return;
+    C26Size sz = {r.size.width, r.size.height};
+    int fx, fy;
+    if (!FreeSpotOnPage(page, sz, ident, &fx, &fy)) return;
+    SetPos(ident, fx, page * PAGE_ROWS + fy);
+    RelayoutCC();
+    if (gEditing) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ UpdateEditUI(YES); });
 }
 // a new copy goes in the first free spot on the page you're looking at
 static void AddCopy(NSString *kind) {
