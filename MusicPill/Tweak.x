@@ -3361,6 +3361,55 @@ static void ApplyTabColor(UITabBar *tb) {
     }
     gTabTinting = NO;
 }
+// 1.13: Search's scope chips (Top Results, Artists...): the selected one is a light chip, its title must be dark
+static const void *kChipOrigText = &kChipOrigText;
+static BOOL LightBehind(UIView *l) {
+    UIView *top = l;
+    for (int i = 0; i < 4 && top.superview; i++) top = top.superview;
+    CGPoint c = [l convertPoint:CGPointMake(CGRectGetMidX(l.bounds), CGRectGetMidY(l.bounds)) toView:top];
+    NSMutableArray *st = [NSMutableArray arrayWithObject:top]; int g = 0;
+    while (st.count && g++ < 60) {
+        UIView *v = st.firstObject; [st removeObjectAtIndex:0];
+        if (v == l || v.hidden || v.alpha < 0.05) continue;
+        CGRect f = [v convertRect:v.bounds toView:top];
+        if (!CGRectContainsPoint(f, c)) continue;
+        CGColorRef bg = v.backgroundColor.CGColor ?: v.layer.backgroundColor;
+        if (bg && CGColorGetAlpha(bg) > 0.5 && f.size.width < top.bounds.size.width * 0.8) {
+            UIColor *u = [UIColor colorWithCGColor:bg]; CGFloat w = 0, a = 0;
+            if ([u getWhite:&w alpha:&a] && w > 0.75) return YES;
+            CGFloat R, G, B; if ([u getRed:&R green:&G blue:&B alpha:&a] && 0.299 * R + 0.587 * G + 0.114 * B > 0.75) return YES;
+        }
+        [st addObjectsFromArray:v.subviews];
+    }
+    return NO;
+}
+static void ScopeChipContrast(UIWindow *w) {
+    if (!w) return;
+    CGFloat band = w.safeAreaInsets.top + 140;
+    NSMutableArray *st = [NSMutableArray arrayWithObject:w]; int g = 0;
+    while (st.count && g++ < 2500) {
+        UIView *v = st.lastObject; [st removeLastObject];
+        if (v.hidden || v.alpha < 0.01) continue;
+        if ([v isKindOfClass:[UILabel class]]) {
+            UILabel *l = (UILabel *)v;
+            if (!l.text.length) continue;
+            CGRect f = [l convertRect:l.bounds toView:nil];
+            if (f.origin.y > band || f.origin.y < w.safeAreaInsets.top) continue;
+            BOOL light = LightBehind(l);
+            UIColor *orig = objc_getAssociatedObject(l, kChipOrigText);
+            if (light) {
+                if (!orig) objc_setAssociatedObject(l, kChipOrigText, l.textColor ?: UIColor.whiteColor, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                if (![l.textColor isEqual:UIColor.blackColor]) l.textColor = UIColor.blackColor;
+            } else if (orig) {
+                l.textColor = orig; objc_setAssociatedObject(l, kChipOrigText, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            }
+            continue;
+        }
+        CGRect vf = [v convertRect:v.bounds toView:nil];
+        if (v != w && vf.origin.y > band) continue;
+        [st addObjectsFromArray:v.subviews];
+    }
+}
 static void ApplyWindowTint(UIWindow *w) {
     UIColor *want = WantedTabColor();
     gWinTinting = YES;
@@ -4966,6 +5015,23 @@ static void AttachJelly(UIView *c, UIView *glass) {
 static const void *kNoEffect = &kNoEffect;
 static void StripMusicCircle(UIView *c) {
     ClearCircles(c, 0);
+    // 1.13: any other backdrop Music (or a glass tweak) leaves behind the ••• (showed as a faint square in our capsule)
+    {
+        NSMutableArray *st = [NSMutableArray arrayWithArray:c.subviews]; int g = 0;
+        while (st.count && g++ < 200) {
+            UIView *s = st.lastObject; [st removeLastObject];
+            if ([s isKindOfClass:[UIImageView class]] || [s isKindOfClass:[UILabel class]] || s.tag == NAVGLASS_TAG) continue;
+            if (s.backgroundColor && CGColorGetAlpha(s.backgroundColor.CGColor) > 0.01 && s.bounds.size.width >= 16 && s.bounds.size.width <= 80) {
+                objc_setAssociatedObject(s, kClearedBG, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC); s.backgroundColor = UIColor.clearColor;
+            }
+            if (s.layer.backgroundColor && CGColorGetAlpha(s.layer.backgroundColor) > 0.01 && s.bounds.size.width <= 80) s.layer.backgroundColor = nil;
+            NSString *cn = NSStringFromClass(s.class);
+            if (([cn containsString:@"Backdrop"] || [cn containsString:@"Glass"] || [cn containsString:@"Material"]) && !GlyphIn(s, 0) && s.alpha > 0) s.alpha = 0;
+            for (CALayer *l in s.layer.sublayers) if ([NSStringFromClass(l.class) containsString:@"Backdrop"] && !l.hidden) l.hidden = YES;
+            [st addObjectsFromArray:s.subviews];
+        }
+        for (CALayer *l in c.layer.sublayers) if ([NSStringFromClass(l.class) containsString:@"Backdrop"] && !l.hidden) l.hidden = YES;
+    }
     if (c.backgroundColor && CGColorGetAlpha(c.backgroundColor.CGColor) > 0.01) { objc_setAssociatedObject(c, kClearedBG, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC); c.backgroundColor = UIColor.clearColor; }
     NSMutableArray *stack = [NSMutableArray arrayWithArray:c.subviews];
     int guard = 0;
@@ -7018,6 +7084,10 @@ static void PlayerStarSync(void) {
     if (!show) return;
     UIView *dots = GlyphIn(more, 0);
     if (dots && fabs(dots.transform.a - 1.35) > 0.01) dots.transform = CGAffineTransformMakeScale(1.35, 1.35);
+    // 1.13: the bigger ••• must never be clipped by its own button or a fade meant for the title
+    for (UIView *p = dots.superview; p && p != more.superview; p = p.superview) if (p.clipsToBounds) p.clipsToBounds = NO;
+    if (more.clipsToBounds) more.clipsToBounds = NO;
+    for (UIView *p = more; p && p != more.window; p = p.superview) if ([p.layer.mask.name isEqualToString:@"mp.fade"]) p.layer.mask = nil;
     if (star.alpha < 1 && !star.layer.animationKeys.count) star.alpha = 1;
     CGPoint mc = GlyphCenter(more, nil);
     CGPoint q = [star.superview convertPoint:CGPointMake(mc.x - 40, mc.y) fromView:nil];
@@ -7029,7 +7099,7 @@ static void PlayerStarSync(void) {
     for (UIView *m in [gMarquees allObjects]) {
         if (!m.window) continue;
         CGFloat my = [m convertPoint:CGPointMake(0, m.bounds.size.height / 2) toView:nil].y;
-        if (fabs(my - sy) < 45) FadeBefore(m, stopX);
+        if (fabs(my - sy) < 45 && ![more isDescendantOfView:m] && ![star isDescendantOfView:m]) FadeBefore(m, stopX);
     }
 }
 static BOOL gSongFav, gSongFavKnown;
@@ -7515,6 +7585,7 @@ static void StartWatchdog(void) {
         tick++;
         UITabBar *tb = gLastTabBar;
         UIWindow *w = tb.window;
+        if (gScopeSC.isActive && (tick % 2 == 0)) { @try { ScopeChipContrast(w); } @catch (__unused id e) {} }
         UIView *mini = tb ? MPWeakGet(tb, kMini) : nil;
         UIViewController *root = w.rootViewController;
         BOOL playerUp = PresentedPlayer(root) && !PresentedPlayer(root).isBeingDismissed;
