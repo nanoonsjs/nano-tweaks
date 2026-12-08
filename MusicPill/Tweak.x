@@ -493,6 +493,7 @@ static void SetFavArtist(NSString *name, BOOL fav) {
     if (fav) [s addObject:name]; else [s removeObject:name];
     [[NSUserDefaults standardUserDefaults] setObject:s.allObjects forKey:@"mp.favArtists"];
 }
+static BOOL gArtistColors = NO;      // 1.10: iOS 27 style artist pages (colors from the artist's photo)
 static BOOL gAlbumGlow = NO;         // pill + circles tinted with the album cover's color
 static BOOL gUpNext = NO;           // "Up Next" capsule 10s before a song ends
 static BOOL gPins = NO;             // pinned songs on the Search page (dropped)
@@ -630,6 +631,7 @@ static void LoadPrefs(void) {
     gMotionCovers = PrefBool(file, @"motioncovers", NO);
     gTitleSwipe = PrefBool(file, @"titleswipe", YES);
     gAlbumGlow = PrefBool(file, @"albumglow", NO);
+    gArtistColors = PrefBool(file, @"artistcolors", NO);
     gDoubleTapFav = PrefBool(file, @"doubletapfav", NO);
     gUpNext = PrefBool(file, @"upnext", NO);
     gPins = NO;   // Pin to Search was dropped
@@ -5403,6 +5405,103 @@ static void HideSideName(UIView *play) {
     }
     if (dbg.length) gSideDebug = dbg;
 }
+// ---- 1.10: iOS 27 artist pages: the page takes its colors from the artist's photo ----
+// The most vivid color of an image (a hue that many saturated pixels share), not the muddy average.
+static UIColor *VividColorOf(UIImage *img) {
+    CGImageRef cg = img.CGImage;
+    if (!cg) return nil;
+    const int N = 24;
+    uint8_t px[N * N * 4]; memset(px, 0, sizeof(px));
+    CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+    CGContextRef ctx = CGBitmapContextCreate(px, N, N, 8, N * 4, cs, kCGImageAlphaPremultipliedLast);
+    CGColorSpaceRelease(cs);
+    if (!ctx) return nil;
+    CGContextSetInterpolationQuality(ctx, kCGInterpolationMedium);
+    CGContextDrawImage(ctx, CGRectMake(0, 0, N, N), cg);
+    CGContextRelease(ctx);
+    double w[24] = {0}, hr[24] = {0}, hg[24] = {0}, hb[24] = {0}, total = 0;
+    for (int i = 0; i < N * N; i++) {
+        double R = px[i*4] / 255.0, G = px[i*4+1] / 255.0, B = px[i*4+2] / 255.0;
+        CGFloat h, sat, br, a;
+        [[UIColor colorWithRed:R green:G blue:B alpha:1] getHue:&h saturation:&sat brightness:&br alpha:&a];
+        if (br < 0.18 || sat < 0.2) continue;
+        double wt = sat * sat * (br > 0.95 ? 0.6 : 1);
+        int bin = MIN(23, (int)(h * 24));
+        w[bin] += wt; hr[bin] += R * wt; hg[bin] += G * wt; hb[bin] += B * wt; total += wt;
+    }
+    int best = -1; double bw = 0;
+    for (int i = 0; i < 24; i++) { double sw = w[i] + 0.5 * (w[(i + 23) % 24] + w[(i + 1) % 24]); if (sw > bw) { bw = sw; best = i; } }
+    if (best < 0 || total < 6) return MainColorOf(img);   // a black & white photo: its average tone
+    return [UIColor colorWithRed:hr[best] / w[best] green:hg[best] / w[best] blue:hb[best] / w[best] alpha:1];
+}
+static UIImage *ArtistPhotoIn(UIView *container, CGFloat W) {
+    UIImage *best = nil; CGFloat area = 0;
+    NSMutableArray *stack = [NSMutableArray arrayWithObject:container];
+    int guard = 0;
+    while (stack.count && guard++ < 400) {
+        UIView *v = stack.lastObject; [stack removeLastObject];
+        if (v.tag == ARTIST_TAG) continue;
+        if ([v isKindOfClass:[UIImageView class]] && ((UIImageView *)v).image && v.bounds.size.width >= W * 0.6 && !v.hidden && v.alpha > 0.01) {
+            CGFloat a = v.bounds.size.width * v.bounds.size.height;
+            if (a > area) { area = a; best = ((UIImageView *)v).image; }
+        }
+        [stack addObjectsFromArray:v.subviews];
+    }
+    return best;
+}
+static const void *kArtistTint = &kArtistTint;
+static void ArtistColors(UIView *ov, UIView *container, CGFloat W) {
+    UIButton *pb = (UIButton *)[ov viewWithTag:3], *st = (UIButton *)[ov viewWithTag:4], *ib = (UIButton *)[ov viewWithTag:5];
+    CAGradientLayer *wash = nil;
+    for (CALayer *l in ov.layer.sublayers) if ([l.name isEqualToString:@"mp.wash"]) wash = (CAGradientLayer *)l;
+    UIColor *c = nil;
+    if (gArtistColors) {
+        UIImage *img = ArtistPhotoIn(container, W);
+        if (!img && container.superview) img = ArtistPhotoIn(container.superview, W);
+        NSArray *cached = objc_getAssociatedObject(ov, kArtistTint);
+        if (img && cached.count == 2 && cached[0] == img) c = cached[1];
+        else if (img) { c = VividColorOf(img); if (c) objc_setAssociatedObject(ov, kArtistTint, @[img, c], OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
+    }
+    UIColor *cur = objc_getAssociatedObject(pb, kArtistTint);
+    if ((c == nil && cur == nil) || [c isEqual:cur]) { if (wash) { [CATransaction begin]; [CATransaction setDisableActions:YES]; wash.frame = ov.bounds; [CATransaction commit]; } return; }
+    objc_setAssociatedObject(pb, kArtistTint, c, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (!c) {
+        [wash removeFromSuperlayer];
+        [UIView animateWithDuration:0.35 animations:^{ pb.backgroundColor = UIColor.whiteColor; pb.tintColor = UIColor.blackColor; }];
+        for (UIButton *b in @[st ?: [UIButton new], ib ?: [UIButton new]]) for (UIView *d in b.subviews) for (CALayer *l in [d.layer.sublayers copy]) if ([l.name isEqualToString:@"mp.tint"]) [l removeFromSuperlayer];
+        return;
+    }
+    CGFloat h, sat, br, a;
+    [c getHue:&h saturation:&sat brightness:&br alpha:&a];
+    // the buttons: the artist's color, bright enough to read on black
+    UIColor *btn = sat < 0.12 ? [UIColor colorWithWhite:MAX(0.78, br) alpha:1] : [UIColor colorWithHue:h saturation:MIN(0.85, MAX(0.45, sat)) brightness:MAX(0.72, br) alpha:1];
+    CGFloat R, G, B; [btn getRed:&R green:&G blue:&B alpha:&a];
+    BOOL light = (0.299 * R + 0.587 * G + 0.114 * B) > 0.62;
+    // the wash behind the name: a deeper shade of the same color
+    UIColor *deep = sat < 0.12 ? [UIColor colorWithWhite:0.35 alpha:1] : [UIColor colorWithHue:h saturation:MIN(0.9, sat + 0.1) brightness:MIN(0.55, MAX(0.35, br * 0.7)) alpha:1];
+    if (!wash) {
+        wash = [CAGradientLayer layer]; wash.name = @"mp.wash";
+        CALayer *fade = nil; for (CALayer *l in ov.layer.sublayers) if ([l.name isEqualToString:@"mp.fade"]) fade = l;
+        if (fade) [ov.layer insertSublayer:wash above:fade]; else [ov.layer insertSublayer:wash atIndex:0];
+        wash.opacity = 0;
+    }
+    [CATransaction begin]; [CATransaction setDisableActions:YES];
+    wash.frame = ov.bounds;
+    wash.colors = @[(id)[deep colorWithAlphaComponent:0].CGColor, (id)[deep colorWithAlphaComponent:0.55].CGColor, (id)[deep colorWithAlphaComponent:0.6].CGColor, (id)[deep colorWithAlphaComponent:0].CGColor];
+    wash.locations = @[@0.15, @0.55, @0.8, @1];
+    [CATransaction commit];
+    CABasicAnimation *fa = [CABasicAnimation animationWithKeyPath:@"opacity"]; fa.fromValue = @(wash.opacity); fa.toValue = @1; fa.duration = 0.45;
+    wash.opacity = 1; [wash addAnimation:fa forKey:@"in"];
+    [UIView animateWithDuration:0.45 animations:^{ pb.backgroundColor = btn; pb.tintColor = light ? UIColor.blackColor : UIColor.whiteColor; }];
+    for (UIButton *b in @[st ?: [UIButton new], ib ?: [UIButton new]]) {
+        UIView *d = b.subviews.firstObject;
+        if (!d || d == b.imageView) continue;
+        CALayer *t = nil; for (CALayer *l in d.layer.sublayers) if ([l.name isEqualToString:@"mp.tint"]) t = l;
+        if (!t) { t = [CALayer layer]; t.name = @"mp.tint"; [d.layer addSublayer:t]; }
+        t.frame = d.bounds; t.cornerRadius = d.bounds.size.width / 2;
+        t.backgroundColor = [btn colorWithAlphaComponent:0.38].CGColor;
+    }
+}
 static void ArtistTick(UIView *play) {
     if (!play.window || !InPageList(play)) return;
     {
@@ -5534,6 +5633,7 @@ static void ArtistTick(UIView *play) {
         [ov viewWithTag:5].frame = CGRectMake(W / 2 - 91 - SD / 2, rowY - SD / 2, SD, SD);
     }
     { UIButton *ib = (UIButton *)[ov viewWithTag:5]; if (ib.imageView && ib.subviews.lastObject != ib.imageView) [ib bringSubviewToFront:ib.imageView]; }
+    @try { ArtistColors(ov, container, W); } @catch (__unused id e) {}
     // Learn the page's About (and take it off the bottom of the page).
     { static CFTimeInterval lastAbout; if (CACurrentMediaTime() - lastAbout > 1.5) { lastAbout = CACurrentMediaTime(); @try { AboutScan(container, NO); } @catch (__unused id e) {} } }
     UILabel *l = (UILabel *)[ov viewWithTag:1];

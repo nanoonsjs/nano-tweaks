@@ -289,6 +289,20 @@
 			<key>defaults</key>
 			<string>com.user.musicpill</string>
 			<key>key</key>
+			<string>artistcolors</string>
+			<key>label</key>
+			<string>Artist Page Colors (iOS 27)</string>
+		</dict>
+		<dict>
+			<key>PostNotification</key>
+			<string>com.user.musicpill/prefschanged</string>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<false/>
+			<key>defaults</key>
+			<string>com.user.musicpill</string>
+			<key>key</key>
 			<string>landscape</string>
 			<key>label</key>
 			<string>Landscape Player</string>
