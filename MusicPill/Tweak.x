@@ -597,7 +597,10 @@ static BOOL PrefBool(NSDictionary *file, NSString *key, BOOL def) {
     return v ? [v boolValue] : def;
 }
 
-static int gPlayerStyle = 0;   // 0 = follow Increase Contrast, 1 = pink accents, 2 = standard (white)
+static int gPlayerStyle = 0;
+static int gTabColorMode = 0;
+static NSString *gTabCustomHex;
+static void ApplyTabColorAll(void);   // 0 = follow Increase Contrast, 1 = pink accents, 2 = standard (white)
 // 1.7: no Pill Glass slider: LiquidAss's own glass (its blur setting applies) when it's there and NanoGlass is on, else the tinted pill
 #define gPillGlass (MPLGClass() ? 0.0 : 1.0)
 @class UIVisualEffectView; static void PillGlassLevel(UIVisualEffectView *g); static void MPGlassRefreshAll(void);
@@ -645,6 +648,14 @@ static void LoadPrefs(void) {
     id ps = file[@"playerstyle"];
     if (!ps) { CFPropertyListRef cf = CFPreferencesCopyAppValue(CFSTR("playerstyle"), DOM); if (cf) ps = (__bridge_transfer id)cf; }
     gPlayerStyle = [ps respondsToSelector:@selector(intValue)] ? [ps intValue] : 0;
+    // 1.11: tab bar color: 0 pink (Music's own), 1 blue (iOS 27), 2 your own hex color
+    id tc = file[@"tabcolor"];
+    if (!tc) { CFPropertyListRef cf = CFPreferencesCopyAppValue(CFSTR("tabcolor"), DOM); if (cf) tc = (__bridge_transfer id)cf; }
+    gTabColorMode = [tc respondsToSelector:@selector(intValue)] ? [tc intValue] : 0;
+    id hx = file[@"tabcustom"];
+    if (!hx) { CFPropertyListRef cf = CFPreferencesCopyAppValue(CFSTR("tabcustom"), DOM); if (cf) hx = (__bridge_transfer id)cf; }
+    gTabCustomHex = [hx isKindOfClass:[NSString class]] ? hx : nil;
+    dispatch_async(dispatch_get_main_queue(), ^{ ApplyTabColorAll(); });
 }
 
 static void Update(UITabBar *tb);
@@ -3290,7 +3301,71 @@ static UIControl *HideMusicEdit(UINavigationBar *nb, BOOL *editingOut);
 }
 %end
 
+// ---- 1.11: tab bar color (pink = Music's own, blue = iOS 27, or your own) ----
+static UIColor *ColorFromHex(NSString *h) {
+    NSString *t = [[h stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] stringByReplacingOccurrencesOfString:@"#" withString:@""];
+    if (t.length == 3) t = [NSString stringWithFormat:@"%C%C%C%C%C%C", [t characterAtIndex:0], [t characterAtIndex:0], [t characterAtIndex:1], [t characterAtIndex:1], [t characterAtIndex:2], [t characterAtIndex:2]];
+    if (t.length != 6) return nil;
+    unsigned int v = 0;
+    if (![[NSScanner scannerWithString:t] scanHexInt:&v]) return nil;
+    return [UIColor colorWithRed:((v >> 16) & 0xFF) / 255.0 green:((v >> 8) & 0xFF) / 255.0 blue:(v & 0xFF) / 255.0 alpha:1];
+}
+static UIColor *WantedTabColor(void) {
+    if (gTabColorMode == 1) return [UIColor colorWithRed:0.29 green:0.62 blue:0.98 alpha:1];   // iOS 27's tab bar blue
+    if (gTabColorMode == 2) return ColorFromHex(gTabCustomHex.length ? gTabCustomHex : @"#FF9500");
+    return nil;
+}
+static const void *kTabOrigTint = &kTabOrigTint;
+static BOOL gTabTinting;
+static void ApplyTabColor(UITabBar *tb) {
+    if (!tb) return;
+    UIColor *want = WantedTabColor();
+    NSMutableDictionary *orig = objc_getAssociatedObject(tb, kTabOrigTint);
+    if (want && !orig) {
+        orig = [NSMutableDictionary dictionary];
+        if (tb.tintColor) orig[@"tint"] = tb.tintColor;
+        if (tb.standardAppearance) orig[@"std"] = [tb.standardAppearance copy];
+        if (tb.scrollEdgeAppearance) orig[@"edge"] = [tb.scrollEdgeAppearance copy];
+        objc_setAssociatedObject(tb, kTabOrigTint, orig, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    gTabTinting = YES;
+    if (want) {
+        if (![tb.tintColor isEqual:want]) tb.tintColor = want;
+        // Music may color the selected tab through its appearance too
+        UITabBarAppearance *(^tint)(UITabBarAppearance *) = ^UITabBarAppearance *(UITabBarAppearance *a) {
+            UITabBarAppearance *c = [a copy];
+            for (UITabBarItemAppearance *ia in @[c.stackedLayoutAppearance, c.inlineLayoutAppearance, c.compactInlineLayoutAppearance]) {
+                ia.selected.iconColor = want;
+                NSMutableDictionary *ta = [ia.selected.titleTextAttributes mutableCopy] ?: [NSMutableDictionary dictionary];
+                ta[NSForegroundColorAttributeName] = want; ia.selected.titleTextAttributes = ta;
+            }
+            return c;
+        };
+        UIColor *cur = tb.standardAppearance.stackedLayoutAppearance.selected.iconColor;
+        if (tb.standardAppearance && ![cur isEqual:want]) tb.standardAppearance = tint(tb.standardAppearance);
+        if (tb.scrollEdgeAppearance && ![tb.scrollEdgeAppearance.stackedLayoutAppearance.selected.iconColor isEqual:want]) tb.scrollEdgeAppearance = tint(tb.scrollEdgeAppearance);
+    } else if (orig) {
+        tb.tintColor = orig[@"tint"];
+        if (orig[@"std"]) tb.standardAppearance = orig[@"std"];
+        tb.scrollEdgeAppearance = orig[@"edge"];
+        objc_setAssociatedObject(tb, kTabOrigTint, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    gTabTinting = NO;
+}
+static void ApplyTabColorAll(void) {
+    if (gLastTabBar) { ApplyTabColor(gLastTabBar); [gLastTabBar setNeedsLayout]; }
+}
+
 %hook UITabBar
+- (void)setTintColor:(UIColor *)c {
+    UIColor *want = gTabTinting ? nil : WantedTabColor();
+    if (want) {   // Music setting its pink back: remember it for "Pink", keep ours
+        NSMutableDictionary *orig = objc_getAssociatedObject(self, kTabOrigTint);
+        if (orig && c) orig[@"tint"] = c;
+        %orig(want); return;
+    }
+    %orig;
+}
 - (void)setAlpha:(CGFloat)a {
     if (gCollapsed && self == gLastTabBar && a > 0.01) { %orig(0); return; }
     %orig;
@@ -3309,6 +3384,7 @@ static UIControl *HideMusicEdit(UINavigationBar *nb, BOOL *editingOut);
 - (void)layoutSubviews {
     %orig;
     gLastTabBar = self;
+    if (gTabColorMode || objc_getAssociatedObject(self, kTabOrigTint)) { @try { ApplyTabColor(self); } @catch (__unused id e) {} }
     if (objc_getAssociatedObject(self, kBusy)) return;
     objc_setAssociatedObject(self, kBusy, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     __weak UITabBar *weak = self;

@@ -187,6 +187,56 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>footerText</key>
+			<string>The color of the selected tab. Pink is Music's own, Blue is iOS 27's. Custom uses the hex color below (like #FF9500).</string>
+			<key>label</key>
+			<string>Tab Bar Color</string>
+		</dict>
+		<dict>
+			<key>PostNotification</key>
+			<string>com.user.musicpill/prefschanged</string>
+			<key>cell</key>
+			<string>PSSegmentCell</string>
+			<key>default</key>
+			<integer>0</integer>
+			<key>defaults</key>
+			<string>com.user.musicpill</string>
+			<key>key</key>
+			<string>tabcolor</string>
+			<key>validTitles</key>
+			<array>
+				<string>Pink</string>
+				<string>Blue (iOS 27)</string>
+				<string>Custom</string>
+			</array>
+			<key>validValues</key>
+			<array>
+				<integer>0</integer>
+				<integer>1</integer>
+				<integer>2</integer>
+			</array>
+		</dict>
+		<dict>
+			<key>PostNotification</key>
+			<string>com.user.musicpill/prefschanged</string>
+			<key>cell</key>
+			<string>PSEditTextCell</string>
+			<key>default</key>
+			<string>#FF9500</string>
+			<key>defaults</key>
+			<string>com.user.musicpill</string>
+			<key>key</key>
+			<string>tabcustom</string>
+			<key>label</key>
+			<string>Custom Color</string>
+			<key>placeholder</key>
+			<string>#FF9500</string>
+			<key>noAutoCorrect</key>
+			<true/>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>footerText</key>
 			<string>Automatic follows Settings &gt; Accessibility &gt; Display &amp; Text Size &gt; Increase Contrast: pink star and artist on a black queue bar when it's on, white star and see-through queue bar when it's off.</string>
 			<key>label</key>
 			<string>Player Colors</string>
