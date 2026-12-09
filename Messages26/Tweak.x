@@ -208,7 +208,7 @@ static UIImage *MenuIconFor(NSDictionary *it) {
                                     @"images": MI(images), @"memoji": MI(memoji), @"touch": MI(touch)};
                          ios26 = @{@"photos": MI26(photos), @"camera": MI26(camera), @"cash": MI26(cash), @"stickers": MI26(stickers), @"audio": MI26(audio), @"music": MI26(music),
                                     @"images": MI26(images), @"memoji": MI26(memoji), @"touch": MI26(touch),
-                                    @"vidvoice": MI26(vidvoice), @"filevoice": MI26(filevoice)}; });
+                                    @"vidvoice": MI26(vidvoice), @"filevoice": MI26(filevoice), @"store": MI26(store)}; });
     NSInteger style = MenuIconStyle();
     if (style == 2 && it[@"icon"]) return nil;   // iOS 16: keep the icons Messages gives each app (Nano if an app has none)
     NSDictionary *c = style == 1 ? ios26 : nano;
@@ -225,6 +225,7 @@ static UIImage *MenuIconFor(NSDictionary *it) {
     if ([n isEqualToString:@"digital touch"]) return c[@"touch"];
     if ([n isEqualToString:@"audio"] || [n isEqualToString:@"audio message"]) return c[@"audio"];
     if ([n isEqualToString:@"music"] || [n isEqualToString:@"apple music"]) return c[@"music"];
+    if ([n isEqualToString:@"store"] || [n isEqualToString:@"app store"]) return c[@"store"];   // 2.1.1: iOS 26 App Store (Nano has none: own icon)
     return nil;
 }
 #define DOM CFSTR("com.nano.messages26")
