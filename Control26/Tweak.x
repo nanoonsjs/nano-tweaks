@@ -4806,6 +4806,31 @@ static NSString *PageSymbol(int p) {
     if ([best containsString:@"home"]) return @"house.fill";
     return best ? @"square.grid.2x2.fill" : @"circle";
 }
+// 1.3.4: is any control opened up (brightness, volume, music, connectivity, ...)?
+static BOOL AnyModuleOpen(void) {
+    UIView *root = gCCVC.viewIfLoaded;
+    NSDictionary *mm = ModuleMap();
+    for (NSString *k in mm) {
+        UIView *m = mm[k];
+        if (!m.window) continue;
+        if (ModuleExpanded(m)) return YES;
+        UIResponder *r = m.nextResponder;
+        for (int i = 0; i < 4 && r; i++, r = r.nextResponder) {
+            if (r == gCCVC) break;
+            for (NSString *key in @[@"expanded", @"isExpanded"]) {
+                id x = nil; @try { x = [r respondsToSelector:NSSelectorFromString(key)] ? [r valueForKey:key] : nil; } @catch (__unused id e) {}
+                if ([x respondsToSelector:@selector(boolValue)] && [x boolValue]) return YES;
+            }
+        }
+        // fallback: a small control that suddenly fills a big part of the screen is opened
+        C26Rect lr;
+        if (root && LayoutRectFor(k, &lr) && lr.size.height <= 2) {
+            CGRect f = [m convertRect:m.bounds toView:root];
+            if (f.size.height > root.bounds.size.height * 0.38) return YES;
+        }
+    }
+    return NO;
+}
 static void PlaceDots(void) {
     UIView *root = gCCVC.viewIfLoaded;
     if (!root) return;
@@ -4814,8 +4839,7 @@ static void PlaceDots(void) {
     BOOL landscape = root.bounds.size.width > root.bounds.size.height;
     int n = PageCount();
     // 1.3.2: hide the page icons while a module (Music etc.) is opened full screen
-    BOOL anyExpanded = NO;
-    { NSDictionary *mm = ModuleMap(); for (NSString *k in mm) { UIView *m = mm[k]; if (m.window && ModuleExpanded(m)) { anyExpanded = YES; break; } } }
+    BOOL anyExpanded = AnyModuleOpen();
     BOOL show = gEnabled && gEditUI && !landscape && !gClosing && !anyExpanded && (n > 1 || gEditing);
     if (!dots) {
         dots = [[UIView alloc] initWithFrame:CGRectZero]; dots.tag = PAGEDOTS_TAG; dots.alpha = 0;
