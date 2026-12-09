@@ -3890,13 +3890,36 @@ static NSHashTable *gOpenMods;
 static void (*origWillOpen)(id, SEL, id, id);
 static void (*origWillClose)(id, SEL, id, id);
 static void (*origDidClose)(id, SEL, id, id);
+// 1.3.8: opened controls are presented from where their container sits, so pages go flat
+// (every control back in its real spot) right before iOS works out the opened frame
+static CFTimeInterval gOpeningAt;
+static CFTimeInterval gOpenCacheAt;
+static void ApplyPageVisibility(void);
+static void FlattenForOpen(void) {
+    gOpeningAt = CACurrentMediaTime(); gOpenCacheAt = 0;
+    @try { ApplyPageVisibility(); } @catch (__unused id e) {}
+}
 static void C26WillOpen(id self, SEL _cmd, id c, id m) {
     if (!gOpenMods) gOpenMods = [NSHashTable weakObjectsHashTable];
     if (c) [gOpenMods addObject:c];
+    FlattenForOpen();
     if (origWillOpen) origWillOpen(self, _cmd, c, m);
 }
-static void C26WillClose(id self, SEL _cmd, id c, id m) { if (c) [gOpenMods removeObject:c]; if (origWillClose) origWillClose(self, _cmd, c, m); }
-static void C26DidClose(id self, SEL _cmd, id c, id m) { if (c) [gOpenMods removeObject:c]; if (origDidClose) origDidClose(self, _cmd, c, m); }
+static void C26WillClose(id self, SEL _cmd, id c, id m) { if (origWillClose) origWillClose(self, _cmd, c, m); }
+static void C26DidClose(id self, SEL _cmd, id c, id m) {
+    if (c) [gOpenMods removeObject:c];
+    if (origDidClose) origDidClose(self, _cmd, c, m);
+    gOpeningAt = 0; gOpenCacheAt = 0;
+    dispatch_async(dispatch_get_main_queue(), ^{ @try { ApplyPageVisibility(); } @catch (__unused id e) {} });
+}
+static CGRect (*origPresFrame)(id, SEL);
+static CGRect (*origContFrame)(id, SEL);
+static CGRect C26PresFrame(id self, SEL _cmd) { FlattenForOpen(); return origPresFrame(self, _cmd); }
+static CGRect C26ContFrame(id self, SEL _cmd) { FlattenForOpen(); return origContFrame(self, _cmd); }
+static void (*origExpTap)(id, SEL, id);
+static void C26ExpTap(id self, SEL _cmd, id g) { FlattenForOpen(); origExpTap(self, _cmd, g); }
+static void (*origWillPresent)(id, SEL, id);
+static void C26WillPresent(id self, SEL _cmd, id vc) { FlattenForOpen(); origWillPresent(self, _cmd, vc); }
 static void InstallOpenHooks(void) {
     static BOOL done; if (done) return;
     Class C = NSClassFromString(@"CCUIModuleCollectionViewController");
@@ -3906,6 +3929,12 @@ static void InstallOpenHooks(void) {
     OH(@"contentModuleContainerViewController:willOpenExpandedModule:", C26WillOpen, origWillOpen);
     OH(@"contentModuleContainerViewController:willCloseExpandedModule:", C26WillClose, origWillClose);
     OH(@"contentModuleContainerViewController:didCloseExpandedModule:", C26DidClose, origDidClose);
+    Class K = NSClassFromString(@"CCUIContentModuleContainerViewController");
+    #define KH(sel, fn, orig) if (K && class_getInstanceMethod(K, NSSelectorFromString(sel))) MSHookMessageEx(K, NSSelectorFromString(sel), (IMP)fn, (IMP *)&orig)
+    KH(@"_presentationFrameForExpandedState", C26PresFrame, origPresFrame);
+    KH(@"_containerFrameForExpandedState", C26ContFrame, origContFrame);
+    KH(@"_handleExpandModuleForTapGestureRecognizer:", C26ExpTap, origExpTap);
+    KH(@"willPresentViewController:", C26WillPresent, origWillPresent);
 }
 static void InstallPowerHooks(void) {
     static BOOL done; if (done) return; done = YES;
@@ -4951,19 +4980,20 @@ static NSString *PageSymbol(int p) {
 // 1.3.4: is any control opened up (brightness, volume, music, connectivity, ...)?
 static BOOL AnyModuleOpenRaw(void);
 static BOOL AnyModuleOpen(void) {
-    static CFTimeInterval at; static BOOL last;
+    static BOOL last;
     CFTimeInterval now = CACurrentMediaTime();
-    if (now - at < 0.08) return last;
-    at = now; last = AnyModuleOpenRaw();
+    if (now - gOpenCacheAt < 0.08) return last;
+    gOpenCacheAt = now; last = AnyModuleOpenRaw();
     return last;
 }
 static BOOL AnyModuleOpenRaw(void) {
     InstallOpenHooks();
-    if (gClosing) { [gOpenMods removeAllObjects]; return NO; }
-    for (id c in gOpenMods) {
-        id x = nil; @try { x = [c valueForKey:@"expanded"]; } @catch (__unused id e) {}
-        if (![x respondsToSelector:@selector(boolValue)] || [x boolValue]) return YES;
-    }
+    if (gClosing) { [gOpenMods removeAllObjects]; gOpeningAt = 0; return NO; }
+    // Control Center's own count of opened controls
+    id cnt = KV(CollectionVC(), @"expandedModuleCount");
+    if ([cnt respondsToSelector:@selector(unsignedLongLongValue)] && [cnt unsignedLongLongValue] > 0) return YES;
+    if (CACurrentMediaTime() - gOpeningAt < 1.2) return YES;
+    if (gOpenMods.count) return YES;
     UIView *root = gCCVC.viewIfLoaded;
     UIView *gcv = CollectionView();
     C26Grid gg = gcv ? GridIn(gcv) : (C26Grid){0};
