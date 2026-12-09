@@ -2321,7 +2321,7 @@ static void SetCollapsed(BOOL collapse, BOOL animated) {
         [UIView animateWithDuration:0.12 delay:0 options:o animations:^{ tb.alpha = 0; } completion:nil];
         SetUnclipped(mini, root, YES);
         CGAffineTransform under = PillTransform(mini);
-        objc_setAssociatedObject(mini, kApplied, [NSValue valueWithCGAffineTransform:under], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        if (mini) objc_setAssociatedObject(mini, kApplied, [NSValue valueWithCGAffineTransform:under], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         mini.transform = under;
         // 2. The bar squeezes into the left circle (overshoots a touch, settles).
         [UIView animateWithDuration:0.62 delay:0 usingSpringWithDamping:0.68 initialSpringVelocity:0.6 options:o animations:^{
@@ -2364,11 +2364,14 @@ static void SetCollapsed(BOOL collapse, BOOL animated) {
             if (!gCollapsed) { search.hidden = YES; search.transform = CGAffineTransformIdentity; }
         });
         // Our pill rises back up to Music's bar and hands over.
-        CGAffineTransform home = PillTransform(mini);
-        objc_setAssociatedObject(mini, kApplied, [NSValue valueWithCGAffineTransform:home], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        mini.transform = home;
-        SetUnclipped(mini, root, NO);
-        miniHome = [mini convertRect:mini.bounds toView:host];
+        // 1.17: Music's mini bar can be gone by now (scrolling while it's being rebuilt): skip it then
+        if (mini) {
+            CGAffineTransform home = PillTransform(mini);
+            objc_setAssociatedObject(mini, kApplied, [NSValue valueWithCGAffineTransform:home], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            mini.transform = home;
+            SetUnclipped(mini, root, NO);
+            miniHome = [mini convertRect:mini.bounds toView:host];
+        }
         [UIView animateWithDuration:0.56 delay:0 usingSpringWithDamping:0.76 initialSpringVelocity:0.3 options:o animations:^{
             pill.compact = NO;
             pill.frame = miniHome; [pill layoutIfNeeded];

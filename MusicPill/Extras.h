@@ -353,10 +353,25 @@ static UIImage *XArtFor(NSString *title, NSString *artist, CGFloat side) {
     if (hit) return [hit isKindOfClass:[UIImage class]] ? hit : nil;
     UIImage *img = nil;
     @try {
-        MPMediaQuery *q = [MPMediaQuery songsQuery];
-        if (title.length) [q addFilterPredicate:[MPMediaPropertyPredicate predicateWithValue:title forProperty:MPMediaItemPropertyTitle]];
-        else if (artist.length) [q addFilterPredicate:[MPMediaPropertyPredicate predicateWithValue:artist forProperty:MPMediaItemPropertyArtist]];
-        for (MPMediaItem *it in q.items) {
+        // 1.17: no filter predicates: some titles made Apple's library query throw inside its own queue,
+        // which can't be caught and closed Music. One index of the library by title / artist instead.
+        static NSDictionary *byTitle, *byArtist; static dispatch_once_t once;
+        dispatch_once(&once, ^{
+            NSMutableDictionary *t = [NSMutableDictionary dictionary], *a = [NSMutableDictionary dictionary];
+            @try {
+                for (MPMediaItem *it in [MPMediaQuery songsQuery].items) {
+                    NSString *k = [it.title isKindOfClass:[NSString class]] ? it.title.lowercaseString : nil;
+                    NSString *ka = [it.artist isKindOfClass:[NSString class]] ? it.artist.lowercaseString : nil;
+                    if (k) { NSMutableArray *l = t[k] ?: (t[k] = [NSMutableArray array]); [l addObject:it]; }
+                    if (ka) { NSMutableArray *l = a[ka] ?: (a[ka] = [NSMutableArray array]); if (l.count < 20) [l addObject:it]; }
+                }
+            } @catch (__unused id e) {}
+            byTitle = t; byArtist = a;
+        });
+        NSString *ts = [title isKindOfClass:[NSString class]] ? title.lowercaseString : nil;
+        NSString *as = [artist isKindOfClass:[NSString class]] ? artist.lowercaseString : nil;
+        NSArray *cands = ts.length ? byTitle[ts] : (as.length ? byArtist[as] : nil);
+        for (MPMediaItem *it in cands) {
             if (artist.length && title.length && ![it.artist isEqualToString:artist]) continue;
             img = [it.artwork imageWithSize:CGSizeMake(side * 3, side * 3)];
             if (img) break;
