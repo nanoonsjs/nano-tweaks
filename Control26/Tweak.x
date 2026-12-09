@@ -3501,6 +3501,9 @@ static void GlowFor(UIView *e, NSString *ident, CGRect f, CGFloat radius) {
         [CATransaction begin]; [CATransaction setDisableActions:YES];
         ring.frame = gw.bounds; halo.frame = gw.bounds;
         ring.path = path; halo.path = path;
+        // 1.3.6: a fixed shadow shape, so the glow doesn't re-render its blur every frame while pages scroll (edit-mode lag)
+        halo.shadowPath = [UIBezierPath bezierPathWithCGPath:path].CGPath;
+        { CGPathRef sp = CGPathCreateCopyByStrokingPath(path, NULL, 3, kCGLineCapRound, kCGLineJoinRound, 0); halo.shadowPath = sp; CGPathRelease(sp); }
         lift.frame = gw.bounds; lift.path = [UIBezierPath bezierPathWithRoundedRect:CGRectInset(gw.bounds, 3, 3) cornerRadius:radius].CGPath;
         [CATransaction commit];
     }
@@ -4562,7 +4565,20 @@ static int UsedPages(void) {
 }
 static int PageCount(void) { return MAX(UsedPages(), gEditing ? PagesWanted() : 1); }
 static UIScrollView *CCScroll(void) { id s = KV(gCCVC, @"overlayScrollView"); return [s isKindOfClass:[UIScrollView class]] ? s : nil; }
+static CGFloat PageOffsetRaw(int p);
+// 1.3.6: page positions only change with the layout, so remember them for a moment (they were recomputed many times per frame)
 static CGFloat PageOffset(int p) {
+    static CGFloat cache[8]; static BOOL have[8]; static CFTimeInterval at; static CGFloat keyH, keyT;
+    UIScrollView *sv = CCScroll();
+    if (!sv || p < 0 || p >= 8) return PageOffsetRaw(p);
+    CFTimeInterval now = CACurrentMediaTime();
+    if (now - at > 0.5 || keyH != sv.contentSize.height || keyT != sv.adjustedContentInset.top) {
+        memset(have, 0, sizeof(have)); at = now; keyH = sv.contentSize.height; keyT = sv.adjustedContentInset.top;
+    }
+    if (!have[p]) { cache[p] = PageOffsetRaw(p); have[p] = YES; }
+    return cache[p];
+}
+static CGFloat PageOffsetRaw(int p) {
     UIScrollView *sv = CCScroll(); UIView *cv = CollectionView();
     C26Grid gr = GridIn(cv);
     CGFloat rest = -sv.adjustedContentInset.top;
@@ -4589,7 +4605,20 @@ static void SetLayerT(CALayer *l, double s, CGFloat dy) {
     if (fabs(dy) >= 0.25) t = CATransform3DConcat(t, CATransform3DMakeTranslation(0, dy, 0));
     if (!CATransform3DEqualToTransform(l.sublayerTransform, t)) l.sublayerTransform = t;
 }
-static CGFloat LayerDY(CALayer *l) { return [objc_getAssociatedObject(l, kPageDY) doubleValue]; }
+static CGFloat LayerDY(__unused CALayer *l) { return 0; }   // 1.3.6: page shift moved to the position (MovePage)
+static const void *kBasePos = &kBasePos, *kLastPos = &kLastPos;
+// shift a control by dy from where Control Center put it (round controls clip their content, so the whole view moves)
+static void MovePage(UIView *v, CGFloat dy) {
+    CALayer *l = v.layer;
+    CGPoint cur = l.position;
+    NSValue *lastV = objc_getAssociatedObject(v, kLastPos), *baseV = objc_getAssociatedObject(v, kBasePos);
+    CGPoint base = (lastV && baseV && CGPointEqualToPoint(cur, lastV.CGPointValue)) ? baseV.CGPointValue : cur;
+    CGPoint want = CGPointMake(base.x, base.y + (fabs(dy) < 0.25 ? 0 : dy));
+    if (!CGPointEqualToPoint(cur, want)) { [CATransaction begin]; [CATransaction setDisableActions:YES]; l.position = want; [CATransaction commit]; }
+    if (fabs(dy) < 0.25) { objc_setAssociatedObject(v, kLastPos, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC); objc_setAssociatedObject(v, kBasePos, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC); return; }
+    objc_setAssociatedObject(v, kBasePos, [NSValue valueWithCGPoint:base], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(v, kLastPos, [NSValue valueWithCGPoint:want], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
 static void ApplyShrink(double s) {
     CATransform3D t = fabs(s - 1) < 0.0005 ? CATransform3DIdentity : CATransform3DMakeScale(s, s, 1);
     [CATransaction begin]; [CATransaction setDisableActions:YES];
@@ -4727,6 +4756,10 @@ static void ApplyPageVisibility(void) {
         else for (int p = 0; p < last; p++) if (off <= offs[p + 1]) { CGFloat d = offs[p + 1] - offs[p]; nf = p + (d > 1 ? (off - offs[p]) / d : 0); break; }
     }
     if (native) for (UIView *v = CollectionView(); v && v != sv; v = v.superview) if (v.clipsToBounds) v.clipsToBounds = NO;   // pages slide in from off screen
+    {
+        UIView *pocket = KV(gCCVC, @"headerPocketView");
+        if ([pocket isKindOfClass:[UIView class]]) { CGFloat pa = native ? 0 : 1; if (fabs(pocket.alpha - pa) > 0.01 && (native || objc_getAssociatedObject(pocket, kBasePos))) { pocket.alpha = pa; objc_setAssociatedObject(pocket, kBasePos, native ? @YES : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC); } }
+    }
     BOOL anyExp = NO;
     NSDictionary *mm = ModuleMap();
     for (NSString *k in mm) if (ModuleExpanded(mm[k])) anyExp = YES;
@@ -4740,8 +4773,7 @@ static void ApplyPageVisibility(void) {
     for (NSString *k in gCopyViews) {
         C26Rect r; int q = LayoutRectFor(k, &r) ? (int)r.origin.y / PAGE_ROWS : 0;
         UIView *c = gCopyViews[k]; CGFloat dy = shift(q);
-        objc_setAssociatedObject(c.layer, kPageDY, @(dy), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        SetLayerT(c.layer, gShrink, dy);
+        SetLayerT(c.layer, gShrink, 0); MovePage(c, dy);
         if (native && !gEditing) c.userInteractionEnabled = fabs(q - nf) < 0.5;
     }
     [CATransaction commit];
@@ -4752,8 +4784,8 @@ static void ApplyPageVisibility(void) {
         CGFloat a = on ? MAX(0, MIN(1, 1 - fabs(q - f) * 1.4)) : 1;
         CGFloat dy = ModuleExpanded(m) ? 0 : shift(q);
         if (native) a = fabs(q - nf) < 1.6 ? 1 : 0;
-        objc_setAssociatedObject(m.layer, kPageDY, @(dy), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        [CATransaction begin]; [CATransaction setDisableActions:YES]; SetLayerT(m.layer, gShrink, dy); [CATransaction commit];
+        [CATransaction begin]; [CATransaction setDisableActions:YES]; SetLayerT(m.layer, gShrink, 0); [CATransaction commit];
+        if (!gCopyViews || ![gCopyViews.allValues containsObject:m]) MovePage(m, dy);
         alphaById[k] = @(a);
         if (ModuleExpanded(m)) a = 1;
         CALayer *mk = objc_getAssociatedObject(m, kPageMask);
