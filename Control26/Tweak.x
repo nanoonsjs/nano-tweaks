@@ -296,6 +296,9 @@ static NSHashTable *gMediaViews, *gSliders, *gConnButtons;
 static NSTimer *gTimer;
 static NSString *gMusicDebug = @"-", *gSliderDebug = @"-", *gConnDebug = @"-";
 static void Tick(void);
+static NSString *RouteLabel(void);
+static NSString *RouteIcon(void);
+static void SetRouteGlyph(UIImageView *iv, CGFloat pt);
 
 static void StartTimer(void) {
     if (gTimer) return;
