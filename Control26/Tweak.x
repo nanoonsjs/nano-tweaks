@@ -496,6 +496,43 @@ static NSArray *TopRightViews(UIView *module) {
     return out;
 }
 
+// 1.4.3: Apple's own AirPlay (route) button inside its music module, even while we keep it hidden.
+// Pressing it gives the real Control Center routing list (the module opens with the outputs, like stock iOS).
+static UIControl *AppleRouteButton(UIView *module) {
+    if (!module) return nil;
+    NSMutableArray *all = [NSMutableArray array];
+    CollectViews(module, 0, [UIControl class], all);
+    UIControl *best = nil; CGFloat bestA = CGFLOAT_MAX;
+    for (UIControl *c in all) {
+        BOOL ours = NO;
+        for (UIView *p = c; p && p != module; p = p.superview) if (p.tag == OVERLAY_TAG || p.tag == EXP_TAG || p.tag == 0x43323650 || [p isKindOfClass:[AVRoutePickerView class]]) { ours = YES; break; }
+        if (ours) continue;
+        NSString *n = NSStringFromClass([c class]);
+        NSString *ax = c.accessibilityLabel.lowercaseString ?: @"", *ai = c.accessibilityIdentifier.lowercaseString ?: @"";
+        BOOL routey = [n containsString:@"Route"] || [n containsString:@"Routing"] || [ax containsString:@"airplay"] || [ax containsString:@"output"] || [ai containsString:@"route"] || [ai containsString:@"airplay"];
+        if (!routey) continue;
+        CGFloat a = c.bounds.size.width * c.bounds.size.height;
+        if (a > 1 && a < bestA) { best = c; bestA = a; }
+    }
+    return best;
+}
+// the real music module (not one of our copies)
+static NSDictionary *ModuleMap(void);
+static BOOL IsCopy(NSString *k);
+static UIView *RealMusicModule(void) {
+    NSDictionary *mm = ModuleMap();
+    for (NSString *k in mm) { NSString *l = k.lowercaseString; if (!IsCopy(k) && ([l containsString:@"nowplaying"] || [l containsString:@"mediacontrols"])) return mm[k]; }
+    return nil;
+}
+static BOOL OpenAppleRoutes(UIView *module) {
+    UIControl *rb = AppleRouteButton(module);
+    if (!rb) rb = AppleRouteButton(RealMusicModule());
+    if (!rb) return NO;
+    [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight] impactOccurred];
+    [rb sendActionsForControlEvents:UIControlEventTouchUpInside];
+    return YES;
+}
+
 // Apple's previous / play / next: the three visible buttons in the bottom row.
 static NSArray *FindTransport(UIView *module) {
     NSMutableArray *ctls = [NSMutableArray array];
@@ -648,7 +685,13 @@ static void WakeSpring(C26Spring *s) {
 // Control Center dims the whole module while a finger is on it. Switch those
 // press recognizers off while one of our buttons is held.
 static NSHashTable *gPausedPress;
+// 1.4.3: one of our buttons is under a finger: Control Center's own press (which lifts the module into a
+// preview where its glass can't draw, so the background vanished) is refused in C26ClickShouldBegin
+static BOOL gOurButtonHeld;
+static CFTimeInterval gOurButtonAt;
 static void HoldModulePress(UIView *b, BOOL hold) {
+    gOurButtonHeld = hold; gOurButtonAt = CACurrentMediaTime();
+    if ((YES)) return;   // the recognizers stay as they are (switching them off mid-touch is what made the glass blink)
     if (!gPausedPress) gPausedPress = [NSHashTable weakObjectsHashTable];
     if (hold) {
         for (UIView *p = b.superview; p; p = p.superview) {
@@ -687,6 +730,17 @@ static void IconAnim(UIView *iv, NSArray *scales, NSArray *alphas, NSArray *time
         bub.alpha = 1; bub.transform = CGAffineTransformIdentity;
     } completion:nil];
     IconAnim(b.imageView, @[@1, @0.9], @[@1, @1], @[@0, @1], 0.14, @"press");
+}
+- (void)airDown:(UIButton *)b { HoldModulePress(b, YES); }
+- (void)airUp:(UIButton *)b { HoldModulePress(b, NO); }
+- (void)airplay:(UIButton *)b {
+    HoldModulePress(b, NO);
+    UIView *o = b.superview, *module = o.superview;
+    if (OpenAppleRoutes(module)) return;
+    // fallback: AVKit's picker
+    NSMutableArray *btns = [NSMutableArray array];
+    CollectViews([o viewWithTag:3], 0, [UIButton class], btns);
+    [(UIButton *)btns.firstObject sendActionsForControlEvents:UIControlEventTouchUpInside];
 }
 - (void)up:(UIButton *)b {
     HoldModulePress(b, NO);
@@ -730,6 +784,7 @@ static void AnimateLayer(CALayer *l, CGPoint from, CGPoint to, CGFloat s0, CGFlo
 // Next / previous, like iOS 26: the arrows roll over by one. The front arrow
 // slides off and shrinks away, the back one moves up, a new one grows in.
 - (void)roll:(UIButton *)b dir:(CGFloat)dir {
+    if ((YES)) { [[b viewWithTag:78] removeFromSuperview]; return; }   // 1.4.3: off (looked like a doubled button)
     UIImageView *iv = b.imageView;
     CGRect r = iv.frame;
     if (r.size.width < 4) return;
@@ -846,7 +901,14 @@ static C26PassView *BuildOverlay(UIView *module) {
     air.tintColor = UIColor.whiteColor;
     air.activeTintColor = [UIColor colorWithRed:0.25 green:0.55 blue:1 alpha:1];
     air.prioritizesVideoDevices = NO;
+    air.userInteractionEnabled = NO;   // 1.4.3: the tap goes to Apple's own routing (button tag 9 below)
     [o addSubview:air];
+    UIButton *airTap = [UIButton buttonWithType:UIButtonTypeCustom];
+    airTap.tag = 9;
+    [airTap addTarget:[C26Transport shared] action:@selector(airplay:) forControlEvents:UIControlEventTouchUpInside];
+    [airTap addTarget:[C26Transport shared] action:@selector(airDown:) forControlEvents:UIControlEventTouchDown];
+    [airTap addTarget:[C26Transport shared] action:@selector(airUp:) forControlEvents:UIControlEventTouchUpOutside | UIControlEventTouchCancel];
+    [o addSubview:airTap];
 
     UILabel *title = [UILabel new];
     title.tag = 4;
@@ -879,10 +941,22 @@ static C26PassView *BuildOverlay(UIView *module) {
 
 static void SetFrame(UIView *v, CGRect f) { if (!CGRectEqualToRect(v.frame, f)) v.frame = f; }
 
+static const void *kPendingText = &kPendingText;
+// 1.4.3: the old text fades out, then the new one fades in. A cross-dissolve showed both at once
+// ("Hope" over "Hitech Demon"); rapid changes just retarget the text that comes in.
 static void CrossfadeText(UILabel *l, NSString *text) {
-    if ([l.text isEqualToString:text ?: @""]) return;
-    [UIView transitionWithView:l duration:0.2 options:UIViewAnimationOptionTransitionCrossDissolve
-                    animations:^{ l.text = text ?: @""; } completion:nil];
+    NSString *want = text ?: @"";
+    NSString *pending = objc_getAssociatedObject(l, kPendingText);
+    if (pending) { if (![pending isEqualToString:want]) objc_setAssociatedObject(l, kPendingText, want, OBJC_ASSOCIATION_COPY_NONATOMIC); return; }
+    if ([l.text isEqualToString:want]) return;
+    if (!l.window || l.text.length == 0) { [l.layer removeAllAnimations]; l.alpha = 1; l.text = want; return; }
+    objc_setAssociatedObject(l, kPendingText, want, OBJC_ASSOCIATION_COPY_NONATOMIC);
+    [UIView animateWithDuration:0.12 delay:0 options:UIViewAnimationOptionCurveEaseIn | UIViewAnimationOptionBeginFromCurrentState animations:^{ l.alpha = 0; } completion:^(__unused BOOL f) {
+        NSString *t = objc_getAssociatedObject(l, kPendingText) ?: want;
+        objc_setAssociatedObject(l, kPendingText, nil, OBJC_ASSOCIATION_COPY_NONATOMIC);
+        l.text = t;
+        [UIView animateWithDuration:0.18 delay:0 options:UIViewAnimationOptionCurveEaseOut | UIViewAnimationOptionBeginFromCurrentState animations:^{ l.alpha = 1; } completion:nil];
+    }];
 }
 
 static void RemoveOverlays(UIView *module) {
@@ -914,6 +988,9 @@ static void SwitchMode(UIView *module, NSString *mode) {
 @implementation C26Expanded
 + (instancetype)shared { static C26Expanded *t; static dispatch_once_t o; dispatch_once(&o, ^{ t = [C26Expanded new]; }); return t; }
 - (void)airplay:(UIButton *)b {
+    // 1.4.3: Apple's own routing list first (stock Control Center behavior)
+    UIView *mod = b; while (mod && mod.tag != EXP_TAG) mod = mod.superview;
+    if (OpenAppleRoutes(mod.superview)) return;
     // Press the AirPlay picker's own button (the whole capsule is tappable).
     UIView *picker = [b.superview viewWithTag:22];
     NSMutableArray *btns = [NSMutableArray array];
@@ -1188,6 +1265,8 @@ static void StyleModule(UIView *module) {
     }
     SetFrame(glass, CGRectMake(S.width - m - d, m, d, d));
     SetFrame(air, CGRectInset(glass.frame, round(10 * s), round(10 * s)));
+    SetFrame([o viewWithTag:9], CGRectInset(glass.frame, -4, -4));
+    [o bringSubviewToFront:[o viewWithTag:9]];
     glass.layer.cornerRadius = d / 2;
     air.hidden = glass.hidden = NO;
 
@@ -3951,6 +4030,11 @@ static CGRect C26PresFrame(id self, SEL _cmd) { FlattenForOpen(); return origPre
 static CGRect C26ContFrame(id self, SEL _cmd) { FlattenForOpen(); return origContFrame(self, _cmd); }
 static void (*origExpTap)(id, SEL, id);
 static void C26ExpTap(id self, SEL _cmd, id g) { FlattenForOpen(); origExpTap(self, _cmd, g); }
+static BOOL (*origClickBegin)(id, SEL, id);
+static BOOL C26ClickShouldBegin(id self, SEL _cmd, id inter) {
+    if (gOurButtonHeld || CACurrentMediaTime() - gOurButtonAt < 0.25) return NO;
+    return origClickBegin ? origClickBegin(self, _cmd, inter) : YES;
+}
 static void (*origWillPresent)(id, SEL, id);
 static void C26WillPresent(id self, SEL _cmd, id vc) { FlattenForOpen(); origWillPresent(self, _cmd, vc); }
 static void InstallOpenHooks(void) {
@@ -3968,6 +4052,7 @@ static void InstallOpenHooks(void) {
     KH(@"_containerFrameForExpandedState", C26ContFrame, origContFrame);
     KH(@"_handleExpandModuleForTapGestureRecognizer:", C26ExpTap, origExpTap);
     KH(@"willPresentViewController:", C26WillPresent, origWillPresent);
+    KH(@"clickPresentationInteractionShouldBegin:", C26ClickShouldBegin, origClickBegin);
 }
 static void InstallPowerHooks(void) {
     static BOOL done; if (done) return; done = YES;
@@ -4310,11 +4395,18 @@ static void SeekTo(double t) {
     _route = [[AVRoutePickerView alloc] initWithFrame:CGRectZero];
     _route.tintColor = UIColor.whiteColor; _route.activeTintColor = UIColor.systemBlueColor;
     _route.clipsToBounds = YES;
+    _route.userInteractionEnabled = NO;   // 1.4.3: taps go to Apple's own routing (tag 91)
     [self addSubview:_route];
+    UIButton *rt = [UIButton buttonWithType:UIButtonTypeCustom];
+    rt.tag = 91;
+    [rt addTarget:self action:@selector(routeTap:) forControlEvents:UIControlEventTouchUpInside];
+    [rt addTarget:self action:@selector(routeDown:) forControlEvents:UIControlEventTouchDown];
+    [rt addTarget:self action:@selector(routeUp:) forControlEvents:UIControlEventTouchUpOutside | UIControlEventTouchCancel];
+    [self addSubview:rt];
     return self;
 }
-- (void)down:(UIButton *)b { [UIView animateWithDuration:0.15 animations:^{ b.transform = CGAffineTransformMakeScale(0.82, 0.82); b.alpha = 0.7; }]; }
-- (void)up:(UIButton *)b { [UIView animateWithDuration:0.45 delay:0 usingSpringWithDamping:0.45 initialSpringVelocity:0 options:0 animations:^{ b.transform = CGAffineTransformIdentity; b.alpha = 1; } completion:nil]; }
+- (void)down:(UIButton *)b { HoldModulePress(b, YES); [UIView animateWithDuration:0.15 animations:^{ b.transform = CGAffineTransformMakeScale(0.82, 0.82); b.alpha = 0.7; }]; }
+- (void)up:(UIButton *)b { HoldModulePress(b, NO); [UIView animateWithDuration:0.45 delay:0 usingSpringWithDamping:0.45 initialSpringVelocity:0 options:0 animations:^{ b.transform = CGAffineTransformIdentity; b.alpha = 1; } completion:nil]; }
 - (void)tap:(UIButton *)b {
     [self up:b];
     [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight] impactOccurred];
@@ -4322,6 +4414,18 @@ static void SeekTo(double t) {
     SendMR((int)b.tag);
     if (b.tag == 2) { gIsPlaying = !gIsPlaying; [self refresh]; }
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ gLastFetch = 0; FetchNowPlaying(); });
+}
+- (void)routeDown:(UIButton *)b { HoldModulePress(b, YES); }
+- (void)routeUp:(UIButton *)b { HoldModulePress(b, NO); }
+- (void)routeTap:(UIButton *)b {
+    HoldModulePress(b, NO);
+    UIView *m = self.superview;
+    while (m && ![ModuleMap().allValues containsObject:m]) m = m.superview;
+    if (m && !IsCopy([[ModuleMap() allKeysForObject:m] firstObject])) { if (OpenAppleRoutes(m)) return; }
+    if (OpenAppleRoutes(RealMusicModule())) return;
+    NSMutableArray *btns = [NSMutableArray array];
+    CollectViews(_route, 0, [UIButton class], btns);
+    [(UIButton *)btns.firstObject sendActionsForControlEvents:UIControlEventTouchUpInside];
 }
 - (void)layoutSubviews {
     [super layoutSubviews];
@@ -4344,6 +4448,7 @@ static void SeekTo(double t) {
         _next.frame = CGRectMake(x + third * 2.5 - 22, cy - 22, 44, 44);
         _progress.frame = CGRectMake(x, S.height - pad - 10, w, 14);
         _elapsed.hidden = _remain.hidden = _volume.hidden = _volLo.hidden = _volHi.hidden = _star.hidden = _airCap.hidden = YES;
+        [self viewWithTag:91].frame = _route.frame; [self bringSubviewToFront:[self viewWithTag:91]];
         return;
     }
     _elapsed.hidden = _remain.hidden = _volume.hidden = _volLo.hidden = _volHi.hidden = _star.hidden = _airCap.hidden = NO;
@@ -4401,6 +4506,7 @@ static void SeekTo(double t) {
     [_airCap viewWithTag:1].frame = CGRectMake(16, (ch - 16) / 2, 17, 16);
     al.frame = CGRectMake(16 + 17 + 7, 0, tw + 2, ch);
     _route.frame = _airCap.frame; _route.alpha = 0.02;
+    [self viewWithTag:91].frame = _airCap.frame; [self bringSubviewToFront:[self viewWithTag:91]];
 }
 - (void)refresh {
     FetchNowPlaying();
@@ -4851,7 +4957,6 @@ static void ScrollToPageV(int p, double vel, BOOL useVel) {
     CGFloat y = PageOffset(MAX(0, MIN(PageCount() - 1, p)));
     if (!gScrOn || useVel) { [sv setContentOffset:sv.contentOffset animated:NO]; gScrY = sv.contentOffset.y; gScrV = useVel ? vel : 0; }
     gScrT = y; gScrOn = YES;
-    { int cur = (int)lround(PageFloatNow()); if (p != cur && !gEditing) { gArriveP = MAX(0, MIN(PageCount() - 1, p)); gArriveS = 0.93; gArriveV = 0; } }
     // iOS 26 throws the page: at least ~0.75 x the spring's own speed for the distance, at most 1.1 x
     double dist = gScrT - gScrY, w = sqrt(130.0);
     if (fabs(dist) > 20) {
@@ -4965,10 +5070,7 @@ static void ApplyPageVisibility(void) {
     // put a control: page shift, then scaled toward its page's center
     void (^place)(UIView *, int, CGFloat) = ^(UIView *v, int q, CGFloat dy) {
         double s = 1;
-        if (native && !anyExp) {
-            s = 1 - 0.08 * MIN(1.0, fabs(q - nf));
-            if (q == gArriveP) s *= gArriveS;
-        }
+        // 1.4.3: just the spring (the page scale / grow-in is off)
         objc_setAssociatedObject(v, kPageScale, fabs(s - 1) < 0.0005 ? nil : @(s), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         SetLayerT(v.layer, gShrink * s, 0);
         if (fabs(s - 1) < 0.0005 || !rootV || !v.superview) { MovePage(v, dy); return; }
