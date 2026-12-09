@@ -4506,10 +4506,20 @@ static int CurrentPage(void) {
 // not just the end) and shrinking the controls while you scrub the page icons.
 static double gShrink = 1, gShrinkV, gShrinkT = 1;
 static double gScrY, gScrV, gScrT;
+static const void *kPageDY = &kPageDY;
+// 1.3.3: a control's sublayer transform = its page shift (pages a full screen apart, like iOS 26) + the scrub shrink
+static void SetLayerT(CALayer *l, double s, CGFloat dy) {
+    CATransform3D t = CATransform3DIdentity;
+    if (fabs(s - 1) >= 0.0005) t = CATransform3DMakeScale(s, s, 1);
+    if (fabs(dy) >= 0.25) t = CATransform3DConcat(t, CATransform3DMakeTranslation(0, dy, 0));
+    if (!CATransform3DEqualToTransform(l.sublayerTransform, t)) l.sublayerTransform = t;
+}
+static CGFloat LayerDY(CALayer *l) { return [objc_getAssociatedObject(l, kPageDY) doubleValue]; }
 static void ApplyShrink(double s) {
     CATransform3D t = fabs(s - 1) < 0.0005 ? CATransform3DIdentity : CATransform3DMakeScale(s, s, 1);
     [CATransaction begin]; [CATransaction setDisableActions:YES];
-    for (UIView *m in ModuleMap().allValues) if (!CATransform3DEqualToTransform(m.layer.sublayerTransform, t)) m.layer.sublayerTransform = t;
+    for (UIView *m in ModuleMap().allValues) SetLayerT(m.layer, s, LayerDY(m.layer));
+    for (UIView *c in gCopyViews.allValues) SetLayerT(c.layer, s, LayerDY(c.layer));
     UIView *e = gEditing ? EditRoot(NO) : nil;
     for (UIView *x in e.subviews) if (x.tag == 4) x.layer.sublayerTransform = t;   // the glow follows its control
     [CATransaction commit];
@@ -4543,7 +4553,7 @@ static void ApplyShrink(double s) {
             UIScrollView *sv = CCScroll();
             if (!sv || sv.tracking || gClosing) gScrOn = NO;
             else {
-                double k = 190, c = 2 * sqrt(k) * 0.92;
+                double k = 300, c = 2 * sqrt(k) * 0.9;   // 1.3.3: quicker, like iOS 26's page snap
                 gScrV += (k * (gScrT - gScrY) - c * gScrV) * dt;
                 gScrY += gScrV * dt;
                 if (fabs(gScrT - gScrY) < 0.4 && fabs(gScrV) < 6) { gScrY = gScrT; gScrOn = NO; }
@@ -4557,14 +4567,15 @@ static void ApplyShrink(double s) {
 }
 @end
 static void SetShrink(double target) { gShrinkT = target; [[C26Springs shared] kick]; }
-static void ScrollToPage(int p) {
+static void ScrollToPageV(int p, double vel, BOOL useVel) {
     UIScrollView *sv = CCScroll();
     if (!sv) return;
     CGFloat y = PageOffset(MAX(0, MIN(PageCount() - 1, p)));
-    if (!gScrOn) { [sv setContentOffset:sv.contentOffset animated:NO]; gScrY = sv.contentOffset.y; gScrV = 0; }
+    if (!gScrOn || useVel) { [sv setContentOffset:sv.contentOffset animated:NO]; gScrY = sv.contentOffset.y; gScrV = useVel ? vel : 0; }
     gScrT = y; gScrOn = YES;
     [[C26Springs shared] kick];
 }
+static void ScrollToPage(int p) { ScrollToPageV(p, 0, NO); }
 // a swipe always lands on a page
 static void (*origWillEnd)(id, SEL, id, CGPoint, CGPoint *);
 static void WillEnd(id self, SEL _cmd, UIScrollView *sv, CGPoint v, CGPoint *target) {
@@ -4578,6 +4589,13 @@ static void WillEnd(id self, SEL _cmd, UIScrollView *sv, CGPoint v, CGPoint *tar
         p = MAX(0, MIN(n - 1, p));
         target->y = PageOffset(p);
         if (p != cur) [[UISelectionFeedbackGenerator new] selectionChanged];
+        // 1.3.3: our spring takes over from the finger (keeps its speed) instead of the scroll view's slow glide
+        if (!gEditing) {
+            double vel = MAX(-7000, MIN(7000, v.y * 1000));
+            target->y = sv.contentOffset.y;
+            int pp = p;
+            dispatch_async(dispatch_get_main_queue(), ^{ ScrollToPageV(pp, vel, YES); });
+        }
     } @catch (__unused id e) {}
 }
 static void InstallPaging(UIViewController *vc) {
@@ -4623,12 +4641,43 @@ static void ApplyPageVisibility(void) {
     BOOL on = gEnabled && gEditUI && n > 1 && !gClosing;
     CGFloat f = 0;
     if (on) { CGFloat o0 = PageOffset(0), o1 = PageOffset(1), ph = o1 - o0; if (ph > 1) f = (sv.contentOffset.y - o0) / ph; else on = NO; }
+    // 1.3.3: outside edit mode, pages sit a full screen apart and slide as solid pages (iOS 26), no fading
+    BOOL native = on && !gEditing;
+    CGFloat offs[8] = {0}, H = sv.bounds.size.height, off = sv.contentOffset.y, nf = 0;
+    if (native) {
+        for (int p = 0; p < n && p < 8; p++) offs[p] = PageOffset(p);
+        int last = MIN(n, 8) - 1;
+        if (off <= offs[0]) nf = (off - offs[0]) / H;
+        else if (off >= offs[last]) nf = last + (off - offs[last]) / H;
+        else for (int p = 0; p < last; p++) if (off <= offs[p + 1]) { CGFloat d = offs[p + 1] - offs[p]; nf = p + (d > 1 ? (off - offs[p]) / d : 0); break; }
+    }
+    if (native) for (UIView *v = CollectionView(); v && v != sv; v = v.superview) if (v.clipsToBounds) v.clipsToBounds = NO;   // pages slide in from off screen
+    BOOL anyExp = NO;
     NSDictionary *mm = ModuleMap();
+    for (NSString *k in mm) if (ModuleExpanded(mm[k])) anyExp = YES;
+    CGFloat (^shift)(int) = ^CGFloat(int q) {
+        if (!native || anyExp) return 0;
+        q = MAX(0, MIN(MIN(n, 8) - 1, q));
+        return (q - nf) * H - (offs[q] - off);
+    };
+    [CATransaction begin]; [CATransaction setDisableActions:YES];
+    for (NSString *k in gCopyViews) {
+        C26Rect r; int q = LayoutRectFor(k, &r) ? (int)r.origin.y / PAGE_ROWS : 0;
+        UIView *c = gCopyViews[k]; CGFloat dy = shift(q);
+        objc_setAssociatedObject(c.layer, kPageDY, @(dy), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        SetLayerT(c.layer, gShrink, dy);
+        if (native && !gEditing) c.userInteractionEnabled = fabs(q - nf) < 0.5;
+    }
+    [CATransaction commit];
     NSMutableDictionary *alphaById = [NSMutableDictionary dictionary];
     for (NSString *k in mm) {
         UIView *m = mm[k]; C26Rect r;
         int q = LayoutRectFor(k, &r) ? (int)r.origin.y / PAGE_ROWS : 0;
         CGFloat a = on ? MAX(0, MIN(1, 1 - fabs(q - f) * 1.4)) : 1;
+        CGFloat dy = ModuleExpanded(m) ? 0 : shift(q);
+        if (native) a = fabs(q - nf) < 1.6 ? 1 : 0;
+        objc_setAssociatedObject(m.layer, kPageDY, @(dy), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        [CATransaction begin]; [CATransaction setDisableActions:YES]; SetLayerT(m.layer, gShrink, dy); [CATransaction commit];
         alphaById[k] = @(a);
         if (ModuleExpanded(m)) a = 1;
         CALayer *mk = objc_getAssociatedObject(m, kPageMask);
@@ -4643,7 +4692,7 @@ static void ApplyPageVisibility(void) {
             [CATransaction commit];
         }
         // half-hidden controls of the next page can't be tapped by accident
-        if (!gEditing) m.userInteractionEnabled = a > 0.5;
+        if (!gEditing) m.userInteractionEnabled = native ? (fabs(q - nf) < 0.5 || ModuleExpanded(m)) : a > 0.5;
     }
     // the edit layer (glow, handles, badges, circles) follows the same pages
     UIView *e = gEditing ? EditRoot(NO) : nil;
