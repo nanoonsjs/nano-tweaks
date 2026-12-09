@@ -4023,6 +4023,7 @@ static BOOL SPan(id self, SEL _cmd, id g) {
     return origSPan(self, _cmd, g);
 }
 static BOOL gScrOn;
+static void StylePocket(void);
 static void (*origOVScroll)(id, SEL, id);
 static void OVScroll(id self, SEL _cmd, id sv) {
     origOVScroll(self, _cmd, sv);
@@ -4031,7 +4032,7 @@ static void OVScroll(id self, SEL _cmd, id sv) {
     BOOL heavy = !gScrOn || now - lastHeavy > 0.25;   // the full refresh at most 4 times a second while a page glides
     if (heavy) lastHeavy = now;
     if (heavy && gEditing && !gResizing && !gClosing) { @try { UpdateEditUI(NO); } @catch (__unused id e) {} }
-    if (!gClosing) { @try { if (heavy || gEditing) StyleCopies(); ApplyPageVisibility(); if (heavy) PlaceDots(); } @catch (__unused id e) {} }
+    if (!gClosing) { @try { StylePocket(); if (heavy || gEditing) StyleCopies(); ApplyPageVisibility(); if (heavy) PlaceDots(); } @catch (__unused id e) {} }
 }
 static void (*origOVLayout)(id, SEL);
 static void OVLayout(UIViewController *self, SEL _cmd) {
@@ -5354,6 +5355,24 @@ static void C26GuardSliderLayout(UIView *s) {
     }
 }
 
+// 1.3.12: iOS 26 has no blur strip under the status bar: hide the pocket's blur and line, keep the status bar
+static void HidePocketBlur(UIView *v, int depth) {
+    if (!v || depth > 4) return;
+    for (UIView *s in v.subviews) {
+        NSString *n = NSStringFromClass([s class]);
+        if ([n containsString:@"StatusBar"]) continue;
+        BOOL blur = [n containsString:@"Material"] || [n containsString:@"VisualEffect"] || [n containsString:@"Backdrop"];
+        if (blur) { if (s.alpha != 0) s.alpha = 0; continue; }
+        HidePocketBlur(s, depth + 1);
+    }
+}
+static void StylePocket(void) {
+    if (!gEnabled || !gEditUI) return;
+    UIView *pocket = KV(gCCVC, @"headerPocketView");
+    if (![pocket isKindOfClass:[UIView class]]) return;
+    for (NSString *key in @[@"headerBackgroundView", @"headerLineView"]) { UIView *x = KV(pocket, key); if ([x isKindOfClass:[UIView class]] && x.alpha != 0) x.alpha = 0; }
+    HidePocketBlur(pocket, 0);
+}
 static void Tick(void) {
     BOOL anyVisible = NO;
     UIWindow *win = nil;
@@ -5380,7 +5399,7 @@ static void Tick(void) {
     // edit mode / top buttons
     @try {
         if (!gCCVC) for (UIView *s in [gSliders allObjects]) { UIViewController *o = s.window ? FindCCVC(s) : nil; if (o) { gCCVC = o; break; } }
-        if (gCCVC.viewIfLoaded.window && !gClosing) { PlaceTopButtons(gCCVC); if (gEditing && !gResizing) UpdateEditUI(NO); @try { StyleBigModules(); StyleShapes(); StyleCopies(); } @catch (__unused id e) {} @try { PlaceDots(); } @catch (__unused id e) {} @try { ApplyPageVisibility(); } @catch (__unused id e) {} if (gNeedRelayout) { gNeedRelayout = NO; RelayoutCC(); } }
+        if (gCCVC.viewIfLoaded.window && !gClosing) { PlaceTopButtons(gCCVC); if (gEditing && !gResizing) UpdateEditUI(NO); @try { StyleBigModules(); StyleShapes(); StyleCopies(); } @catch (__unused id e) {} @try { PlaceDots(); } @catch (__unused id e) {} @try { ApplyPageVisibility(); } @catch (__unused id e) {} @try { StylePocket(); } @catch (__unused id e) {} if (gNeedRelayout) { gNeedRelayout = NO; RelayoutCC(); } }
     } @catch (__unused id e) {}
     NSMutableArray *cdbg = [NSMutableArray array], *expanded = [NSMutableArray array];
     for (UIView *b in [gConnButtons allObjects]) {
