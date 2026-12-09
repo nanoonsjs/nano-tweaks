@@ -4715,32 +4715,20 @@ static CGFloat PageAlphaFor(NSString *k) {
     SetShrink(1);
 }
 @end
-// 1.3.1: the beamed two-note glyph (Apple Music's), drawn ourselves: SF Symbols only has the single note
+// 1.3.2: the exact beamed-note glyph from the user's icon (white on clear, used as a template)
+static NSString *const kNoteB64 = @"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";
 static UIImage *BeamedNotes(CGFloat pt) {
     static NSMutableDictionary *cache; if (!cache) cache = [NSMutableDictionary dictionary];
     UIImage *hit = cache[@(pt)]; if (hit) return hit;
-    CGFloat S = pt * 1.25;
+    static UIImage *src; if (!src) {
+        NSData *d = [[NSData alloc] initWithBase64EncodedString:kNoteB64 options:0];
+        src = d ? [UIImage imageWithData:d scale:1] : nil;
+    }
+    if (!src) return [UIImage systemImageNamed:@"music.note" withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:pt weight:UIImageSymbolWeightSemibold]];
+    CGFloat H = pt * 1.2, W = H * src.size.width / src.size.height;
     UIGraphicsImageRendererFormat *f = [UIGraphicsImageRendererFormat preferredFormat];
-    UIImage *img = [[[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(S, S) format:f] imageWithActions:^(__unused UIGraphicsImageRendererContext *ctx) {
-        [UIColor.blackColor setFill];
-        CGFloat u = S / 24.0;
-        // beam (slanted, thick)
-        UIBezierPath *beam = [UIBezierPath bezierPath];
-        [beam moveToPoint:CGPointMake(7.6 * u, 4.6 * u)]; [beam addLineToPoint:CGPointMake(19.6 * u, 2.2 * u)];
-        [beam addLineToPoint:CGPointMake(19.6 * u, 6.0 * u)]; [beam addLineToPoint:CGPointMake(7.6 * u, 8.4 * u)]; [beam closePath];
-        [beam fill];
-        // stems
-        [[UIBezierPath bezierPathWithRoundedRect:CGRectMake(7.6 * u, 4.6 * u, 2.2 * u, 13.6 * u) cornerRadius:0.6 * u] fill];
-        [[UIBezierPath bezierPathWithRoundedRect:CGRectMake(17.4 * u, 2.2 * u, 2.2 * u, 13.6 * u) cornerRadius:0.6 * u] fill];
-        // heads
-        for (NSValue *c in @[[NSValue valueWithCGPoint:CGPointMake(6.0 * u, 18.4 * u)], [NSValue valueWithCGPoint:CGPointMake(15.8 * u, 16.0 * u)]]) {
-            CGPoint p = c.CGPointValue;
-            UIBezierPath *h = [UIBezierPath bezierPathWithOvalInRect:CGRectMake(p.x - 3.9 * u, p.y - 3.1 * u, 7.8 * u, 6.2 * u)];
-            [h applyTransform:CGAffineTransformMakeTranslation(-p.x, -p.y)];
-            [h applyTransform:CGAffineTransformMakeRotation(-0.32)];
-            [h applyTransform:CGAffineTransformMakeTranslation(p.x, p.y)];
-            [h fill];
-        }
+    UIImage *img = [[[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(W, H) format:f] imageWithActions:^(__unused UIGraphicsImageRendererContext *ctx) {
+        [src drawInRect:CGRectMake(0, 0, W, H)];
     }];
     img = [img imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
     cache[@(pt)] = img;
@@ -4775,7 +4763,10 @@ static void PlaceDots(void) {
     UIView *dots = [root viewWithTag:PAGEDOTS_TAG];
     BOOL landscape = root.bounds.size.width > root.bounds.size.height;
     int n = PageCount();
-    BOOL show = gEnabled && gEditUI && !landscape && !gClosing && (n > 1 || gEditing);
+    // 1.3.2: hide the page icons while a module (Music etc.) is opened full screen
+    BOOL anyExpanded = NO;
+    { NSDictionary *mm = ModuleMap(); for (NSString *k in mm) { UIView *m = mm[k]; if (m.window && ModuleExpanded(m)) { anyExpanded = YES; break; } } }
+    BOOL show = gEnabled && gEditUI && !landscape && !gClosing && !anyExpanded && (n > 1 || gEditing);
     if (!dots) {
         dots = [[UIView alloc] initWithFrame:CGRectZero]; dots.tag = PAGEDOTS_TAG; dots.alpha = 0;
         // starts as soon as you rest a finger on the icons (no need to move first)
