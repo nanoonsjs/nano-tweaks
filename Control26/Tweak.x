@@ -4462,6 +4462,42 @@ static void StyleBigModules(void) {
 }
 
 // A second Connectivity / Music on another page: drawn by us, it works the real one.
+// 1.3.7: our copied players sit above Control Center's scroll view, so a vertical swipe on them drives the pages here
+static void ScrollToPageV(int p, double vel, BOOL useVel);
+static UIScrollView *CCScroll(void);
+static int CurrentPage(void);
+static int PageCount(void);
+static CGFloat PageOffset(int p);
+@interface C26CopyPan : NSObject <UIGestureRecognizerDelegate>
++ (instancetype)shared;
+@end
+@implementation C26CopyPan { CGFloat _start; int _from; }
++ (instancetype)shared { static C26CopyPan *s; static dispatch_once_t o; dispatch_once(&o, ^{ s = [C26CopyPan new]; }); return s; }
+- (BOOL)gestureRecognizerShouldBegin:(UIPanGestureRecognizer *)g {
+    if (gEditing || PageCount() < 2) return NO;
+    CGPoint v = [g velocityInView:g.view];
+    return fabs(v.y) > fabs(v.x) * 1.2;
+}
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)g shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)o { return NO; }
+- (void)pan:(UIPanGestureRecognizer *)g {
+    UIScrollView *sv = CCScroll();
+    if (!sv) return;
+    if (g.state == UIGestureRecognizerStateBegan) { gScrOn = NO; [sv setContentOffset:sv.contentOffset animated:NO]; _start = sv.contentOffset.y; _from = CurrentPage(); }
+    CGFloat ty = [g translationInView:g.view.superview].y;
+    if (g.state == UIGestureRecognizerStateBegan || g.state == UIGestureRecognizerStateChanged) {
+        CGFloat y = _start - ty, lo = PageOffset(0), hi = PageOffset(PageCount() - 1);
+        if (y < lo) y = lo - (lo - y) * 0.35; else if (y > hi) y = hi + (y - hi) * 0.35;   // rubber band at the ends
+        sv.contentOffset = CGPointMake(sv.contentOffset.x, y);
+        return;
+    }
+    double vy = [g velocityInView:g.view.superview].y;
+    int p = _from;
+    if (vy < -250 || ty < -80) p = _from + 1; else if (vy > 250 || ty > 80) p = _from - 1;
+    p = MAX(0, MIN(PageCount() - 1, p));
+    if (p != _from) [[UISelectionFeedbackGenerator new] selectionChanged];
+    ScrollToPageV(p, MAX(-7000, MIN(7000, -vy)), YES);
+}
+@end
 static void StyleCopies(void) {
     if (gClosing) { if (gCopyRoot) gCopyRoot.alpha = 0; return; }
     UIView *root = gCCVC.viewIfLoaded, *cv = CollectionView();
@@ -4492,6 +4528,9 @@ static void StyleCopies(void) {
         if (!v) {
             v = conn ? [[C26BigConn alloc] initWithFrame:CGRectZero] : [[C26BigPlayer alloc] initWithFrame:CGRectZero];
             v.alpha = 0; [cr addSubview:v]; gCopyViews[k] = v;
+            UIPanGestureRecognizer *pg = [[UIPanGestureRecognizer alloc] initWithTarget:[C26CopyPan shared] action:@selector(pan:)];
+            pg.delegate = [C26CopyPan shared]; pg.maximumNumberOfTouches = 1;
+            [v addGestureRecognizer:pg];
             [UIView animateWithDuration:0.35 animations:^{ v.alpha = 1; }];
         }
         v.hidden = NO;
@@ -4657,10 +4696,10 @@ static void ApplyShrink(double s) {
             UIScrollView *sv = CCScroll();
             if (!sv || sv.tracking || gClosing) gScrOn = NO;
             else {
-                double k = 300, c = 2 * sqrt(k) * 0.74;   // 1.3.5: quick snap with a small bounce, like iOS 26
+                double k = 260, c = 2 * sqrt(k) * 0.6;   // 1.3.7: bouncier landing, like iOS 26
                 gScrV += (k * (gScrT - gScrY) - c * gScrV) * dt;
                 gScrY += gScrV * dt;
-                if (fabs(gScrT - gScrY) < 0.4 && fabs(gScrV) < 6) { gScrY = gScrT; gScrOn = NO; }
+                if (fabs(gScrT - gScrY) < 0.3 && fabs(gScrV) < 4) { gScrY = gScrT; gScrOn = NO; }
                 else busy = YES;
                 sv.contentOffset = CGPointMake(sv.contentOffset.x, gScrY);
                 if (!gScrOn && gEditing) UpdateEditUI(NO);
@@ -4694,7 +4733,7 @@ static void WillEnd(id self, SEL _cmd, UIScrollView *sv, CGPoint v, CGPoint *tar
         target->y = PageOffset(p);
         if (p != cur) [[UISelectionFeedbackGenerator new] selectionChanged];
         // 1.3.3: our spring takes over from the finger (keeps its speed) instead of the scroll view's slow glide
-        if (!gEditing) {
+        {   // 1.3.7: edit mode gets the same springy landing
             double vel = MAX(-7000, MIN(7000, v.y * 1000));
             target->y = sv.contentOffset.y;
             int pp = p;
@@ -4738,6 +4777,7 @@ static void CompactPages(void) {
     if (changed) { [LayoutDefaults() setObject:np forKey:@"pos"]; if (gClosing) gNeedRelayout = YES; else RelayoutCC(); }
 }
 static const void *kPageMask = &kPageMask;
+static BOOL AnyModuleOpen(void);
 static void ApplyPageVisibility(void) {
     UIScrollView *sv = CCScroll();
     if (!sv) return;
@@ -4756,13 +4796,8 @@ static void ApplyPageVisibility(void) {
         else for (int p = 0; p < last; p++) if (off <= offs[p + 1]) { CGFloat d = offs[p + 1] - offs[p]; nf = p + (d > 1 ? (off - offs[p]) / d : 0); break; }
     }
     if (native) for (UIView *v = CollectionView(); v && v != sv; v = v.superview) if (v.clipsToBounds) v.clipsToBounds = NO;   // pages slide in from off screen
-    {
-        UIView *pocket = KV(gCCVC, @"headerPocketView");
-        if ([pocket isKindOfClass:[UIView class]]) { CGFloat pa = native ? 0 : 1; if (fabs(pocket.alpha - pa) > 0.01 && (native || objc_getAssociatedObject(pocket, kBasePos))) { pocket.alpha = pa; objc_setAssociatedObject(pocket, kBasePos, native ? @YES : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC); } }
-    }
-    BOOL anyExp = NO;
+    BOOL anyExp = AnyModuleOpen();
     NSDictionary *mm = ModuleMap();
-    for (NSString *k in mm) if (ModuleExpanded(mm[k])) anyExp = YES;
     CGFloat *po = offs;
     CGFloat (^shift)(int) = ^CGFloat(int q) {
         if (!native || anyExp) return 0;
@@ -4914,15 +4949,24 @@ static NSString *PageSymbol(int p) {
     return best ? @"square.grid.2x2.fill" : @"circle";
 }
 // 1.3.4: is any control opened up (brightness, volume, music, connectivity, ...)?
+static BOOL AnyModuleOpenRaw(void);
 static BOOL AnyModuleOpen(void) {
+    static CFTimeInterval at; static BOOL last;
+    CFTimeInterval now = CACurrentMediaTime();
+    if (now - at < 0.08) return last;
+    at = now; last = AnyModuleOpenRaw();
+    return last;
+}
+static BOOL AnyModuleOpenRaw(void) {
     InstallOpenHooks();
     if (gClosing) { [gOpenMods removeAllObjects]; return NO; }
     for (id c in gOpenMods) {
         id x = nil; @try { x = [c valueForKey:@"expanded"]; } @catch (__unused id e) {}
         if (![x respondsToSelector:@selector(boolValue)] || [x boolValue]) return YES;
     }
-    if (CACurrentMediaTime() - gExpSeenAt < 0.4) return YES;
     UIView *root = gCCVC.viewIfLoaded;
+    UIView *gcv = CollectionView();
+    C26Grid gg = gcv ? GridIn(gcv) : (C26Grid){0};
     NSDictionary *mm = ModuleMap();
     for (NSString *k in mm) {
         UIView *m = mm[k];
@@ -4936,11 +4980,14 @@ static BOOL AnyModuleOpen(void) {
                 if ([x respondsToSelector:@selector(boolValue)] && [x boolValue]) return YES;
             }
         }
-        // fallback: a small control that suddenly fills a big part of the screen is opened
+        // 1.3.7: a control (or its content) much bigger than its spot in the grid is opened up
         C26Rect lr;
-        if (root && LayoutRectFor(k, &lr) && lr.size.height <= 2) {
-            CGRect f = [m convertRect:m.bounds toView:root];
-            if (f.size.height > root.bounds.size.height * 0.38) return YES;
+        if (root && gg.ok && LayoutRectFor(k, &lr)) {
+            CGRect a = GridCell(gg, (int)lr.origin.x, (int)lr.origin.y), b = GridCell(gg, (int)(lr.origin.x + lr.size.width - 1), (int)(lr.origin.y + lr.size.height - 1));
+            CGRect spot = CGRectUnion(a, b);
+            CGFloat h = m.bounds.size.height, w = m.bounds.size.width;
+            for (UIView *s in m.subviews) if (!s.hidden && s.alpha > 0.01 && s.tag != BIG_TAG) { h = MAX(h, s.frame.size.height); w = MAX(w, s.frame.size.width); }
+            if (h > spot.size.height * 1.3 + 30 || w > spot.size.width * 1.3 + 30) return YES;
         }
     }
     return NO;
@@ -5235,7 +5282,7 @@ static void Tick(void) {
     // edit mode / top buttons
     @try {
         if (!gCCVC) for (UIView *s in [gSliders allObjects]) { UIViewController *o = s.window ? FindCCVC(s) : nil; if (o) { gCCVC = o; break; } }
-        if (gCCVC.viewIfLoaded.window && !gClosing) { PlaceTopButtons(gCCVC); if (gEditing && !gResizing) UpdateEditUI(NO); StyleBigModules(); StyleShapes(); StyleCopies(); PlaceDots(); ApplyPageVisibility(); if (gNeedRelayout) { gNeedRelayout = NO; RelayoutCC(); } }
+        if (gCCVC.viewIfLoaded.window && !gClosing) { PlaceTopButtons(gCCVC); if (gEditing && !gResizing) UpdateEditUI(NO); @try { StyleBigModules(); StyleShapes(); StyleCopies(); } @catch (__unused id e) {} @try { PlaceDots(); } @catch (__unused id e) {} @try { ApplyPageVisibility(); } @catch (__unused id e) {} if (gNeedRelayout) { gNeedRelayout = NO; RelayoutCC(); } }
     } @catch (__unused id e) {}
     NSMutableArray *cdbg = [NSMutableArray array], *expanded = [NSMutableArray array];
     for (UIView *b in [gConnButtons allObjects]) {
