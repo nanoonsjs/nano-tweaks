@@ -11,7 +11,7 @@ permissions:
 jobs:
   build:
     # Real macOS + Xcode, so arm64e tweaks are built with Apple's own compiler.
-    runs-on: macos-latest
+    runs-on: macos-15-intel   # the Apple-silicon Macs were full for hours (jobs never started)
     steps:
       - uses: actions/checkout@v4
 
