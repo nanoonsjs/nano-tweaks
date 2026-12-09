@@ -2647,7 +2647,22 @@ static NSDictionary *ModuleMap(void) {
     for (NSString *k in SavedCopies()) { UIView *v = gCopyViews[k]; if (v.window && !v.hidden) out[k] = v; }
     return out;
 }
+static BOOL LayoutRectForRaw(NSString *ident, C26Rect *out);
+// 1.3.11: remembered for a moment outside edit mode (asked for every control on every frame while pages move)
 static BOOL LayoutRectFor(NSString *ident, C26Rect *out) {
+    static NSMutableDictionary *cache; static CFTimeInterval at;
+    if (gEditing || !ident) { cache = nil; return LayoutRectForRaw(ident, out); }
+    CFTimeInterval now = CACurrentMediaTime();
+    if (!cache || now - at > 0.4) { cache = [NSMutableDictionary dictionary]; at = now; }
+    NSValue *v = cache[ident];
+    if ([v isKindOfClass:[NSValue class]]) { [v getValue:out]; return YES; }
+    if (v) return NO;
+    C26Rect r;
+    if (LayoutRectForRaw(ident, &r)) { cache[ident] = [NSValue valueWithBytes:&r objCType:@encode(C26Rect)]; *out = r; return YES; }
+    cache[ident] = (id)[NSNull null];
+    return NO;
+}
+static BOOL LayoutRectForRaw(NSString *ident, C26Rect *out) {
     UIViewController *c = CollectionVC();
     SEL s = NSSelectorFromString(@"_activePositionProvider");
     id pp = [c respondsToSelector:s] ? ((id (*)(id, SEL))objc_msgSend)(c, s) : nil;
@@ -4016,7 +4031,7 @@ static void OVScroll(id self, SEL _cmd, id sv) {
     BOOL heavy = !gScrOn || now - lastHeavy > 0.25;   // the full refresh at most 4 times a second while a page glides
     if (heavy) lastHeavy = now;
     if (heavy && gEditing && !gResizing && !gClosing) { @try { UpdateEditUI(NO); } @catch (__unused id e) {} }
-    if (!gClosing) { @try { StyleCopies(); ApplyPageVisibility(); if (heavy) PlaceDots(); } @catch (__unused id e) {} }
+    if (!gClosing) { @try { if (heavy || gEditing) StyleCopies(); ApplyPageVisibility(); if (heavy) PlaceDots(); } @catch (__unused id e) {} }
 }
 static void (*origOVLayout)(id, SEL);
 static void OVLayout(UIViewController *self, SEL _cmd) {
@@ -4754,7 +4769,7 @@ static double PageFloatNow(void) {
             UIScrollView *sv = CCScroll();
             if (!sv || sv.tracking || gClosing) gScrOn = NO;
             else {
-                double k = 125, c = 2 * sqrt(k) * 0.78;   // 1.3.10: fitted to iOS 26's page snap (fast throw, ~35pt overshoot, soft settle)
+                double k = 130, c = 2 * sqrt(k) * 0.74;   // 1.3.11: fitted frame by frame to iOS 26's page snap
                 gScrV += (k * (gScrT - gScrY) - c * gScrV) * dt;
                 gScrY += gScrV * dt;
                 if (fabs(gScrT - gScrY) < 0.3 && fabs(gScrV) < 4) { gScrY = gScrT; gScrOn = NO; }
@@ -4763,7 +4778,7 @@ static double PageFloatNow(void) {
                 if (!gScrOn && gEditing) UpdateEditUI(NO);
             }
         }
-        if (gRowsOn && gRowInit) {
+        if (NO) {   // 1.3.11: per-row followers off (they lagged and stretched pages while dragging)
             double nf = PageFloatNow();
             if (gScrV > 1) gRowDir = 1; else if (gScrV < -1) gRowDir = -1;
             BOOL moving = NO;
@@ -4789,14 +4804,13 @@ static void ScrollToPageV(int p, double vel, BOOL useVel) {
     if (!gScrOn || useVel) { [sv setContentOffset:sv.contentOffset animated:NO]; gScrY = sv.contentOffset.y; gScrV = useVel ? vel : 0; }
     gScrT = y; gScrOn = YES;
     // iOS 26 throws the page: at least ~0.75 x the spring's own speed for the distance, at most 1.1 x
-    double dist = gScrT - gScrY, w = sqrt(125.0);
+    double dist = gScrT - gScrY, w = sqrt(130.0);
     if (fabs(dist) > 20) {
-        double s = dist > 0 ? 1 : -1, vmin = 0.75 * w * fabs(dist), vmax = 1.1 * w * fabs(dist);
+        double s = dist > 0 ? 1 : -1, vmin = 0.45 * w * fabs(dist), vmax = 0.65 * w * fabs(dist);
         double along = gScrV * s;
         along = MAX(vmin, MIN(vmax, along));
         gScrV = along * s;
     }
-    gRowsOn = YES;
     [[C26Springs shared] kick];
 }
 static void ScrollToPage(int p) { ScrollToPageV(p, 0, NO); }
@@ -4881,15 +4895,10 @@ static void ApplyPageVisibility(void) {
     NSDictionary *mm = ModuleMap();
     CGFloat *po = offs;
     if (!native || anyExp || !gRowInit) { for (int r = 0; r < 8; r++) { gRowF[r] = nf; gRowV[r] = 0; } gRowInit = native && !anyExp; }
-    else if (!gRowsOn) {
-        // the finger moved the page (no spring running): start the row followers
-        BOOL off1 = NO; for (int r = 0; r < 8; r++) if (fabs(gRowF[r] - nf) > 0.0005) off1 = YES;
-        if (off1) { gRowsOn = YES; [[C26Springs shared] kick]; }
-    }
     CGFloat (^shiftRow)(int, int) = ^CGFloat(int q, int row) {
         if (!native || anyExp) return 0;
         q = MAX(0, MIN(MIN(n, 8) - 1, q));
-        double f = gRowF[MAX(0, MIN(7, row))];
+        double f = nf; (void)row;
         return (q - f) * H - (po[q] - off);
     };
     [CATransaction begin]; [CATransaction setDisableActions:YES];
