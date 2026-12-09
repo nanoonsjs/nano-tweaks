@@ -4329,6 +4329,7 @@ static void SeekTo(double t) {
     _card.frame = self.bounds; _card.layer.borderWidth = gStyle18 ? 0 : 1;
     _card.layer.cornerRadius = MIN(40, MIN(S.width, S.height) * 0.22);
     if (_mode <= 2) {
+        for (UIView *v in @[_art, _title, _artist, _progress]) { v.hidden = NO; v.alpha = 1; }
         CGFloat pad = 16, a = S.height - pad * 2;
         _art.frame = CGRectMake(pad, pad, a, a); _art.layer.cornerRadius = 12;
         CGFloat x = pad + a + 16, w = S.width - x - pad;
@@ -4350,13 +4351,22 @@ static void SeekTo(double t) {
     CGFloat pad = MIN(28, S.width * 0.075), W = S.width - pad * 2;
     BOOL big = _mode >= 6;
     BOOL idle = _idle;
-    _art.hidden = _title.hidden = _artist.hidden = _progress.hidden = _elapsed.hidden = _remain.hidden = idle;
+    // fade (not hide) so collapsing / expanding is one animation with the card
+    for (UIView *v in @[_art, _title, _artist, _progress, _elapsed, _remain]) { v.hidden = NO; v.alpha = idle ? 0 : 1; v.userInteractionEnabled = !idle; }
     // what sits under the artwork
     CGFloat restH = 56 + 50 + 74 + 50 + 46;
     CGFloat a = big ? MIN(W, S.height - pad * 2 - restH - 12) : 64;
     CGFloat contentH = (big ? a + 22 : a + 18) + restH;
-    if (idle) contentH = 74 + 50 + 46;   // just playback, volume and AirPlay, centered
+    if (idle) contentH = 74 + 50 + 46;   // just playback, volume and AirPlay
     CGFloat y = MAX(pad, (S.height - contentH) / 2);
+    if (big && idle) {
+        // 1.4.2: nothing playing: the whole card collapses to fit the controls (top of its spot), it doesn't keep its full height
+        CGFloat vpad = MAX(18, pad * 0.8);
+        CGFloat cardH = MIN(S.height, contentH + vpad * 2);
+        _card.frame = CGRectMake(0, 0, S.width, cardH);
+        _card.layer.cornerRadius = MIN(40, MIN(S.width, cardH) * 0.22);
+        y = vpad - 50 + 106;   // the play row starts right at the top padding
+    }
     if (idle) { y -= 106; }
     else if (big) {
         _art.frame = CGRectMake((S.width - a) / 2, y, a, a); _art.layer.cornerRadius = 16;
@@ -4728,22 +4738,28 @@ static void SetLayerT(CALayer *l, double s, CGFloat dy) {
 }
 static CGFloat LayerDY(__unused CALayer *l) { return 0; }   // 1.3.6: page shift moved to the position (MovePage)
 // shift a control by dy from where Control Center put it (round controls clip their content, so the whole view moves)
-static void MovePage(UIView *v, CGFloat dy) {
+static void MovePageXY(UIView *v, CGFloat dx, CGFloat dy) {
     CALayer *l = v.layer;
     CGPoint cur = l.position;
     NSValue *lastV = objc_getAssociatedObject(v, kLastPos), *baseV = objc_getAssociatedObject(v, kBasePos);
     CGPoint base = (lastV && baseV && CGPointEqualToPoint(cur, lastV.CGPointValue)) ? baseV.CGPointValue : cur;
-    CGPoint want = CGPointMake(base.x, base.y + (fabs(dy) < 0.25 ? 0 : dy));
+    BOOL none = fabs(dy) < 0.25 && fabs(dx) < 0.25;
+    CGPoint want = none ? base : CGPointMake(base.x + dx, base.y + dy);
     if (!CGPointEqualToPoint(cur, want)) { [CATransaction begin]; [CATransaction setDisableActions:YES]; l.position = want; [CATransaction commit]; }
-    if (fabs(dy) < 0.25) { objc_setAssociatedObject(v, kLastPos, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC); objc_setAssociatedObject(v, kBasePos, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC); return; }
+    if (none) { objc_setAssociatedObject(v, kLastPos, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC); objc_setAssociatedObject(v, kBasePos, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC); return; }
     objc_setAssociatedObject(v, kBasePos, [NSValue valueWithCGPoint:base], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     objc_setAssociatedObject(v, kLastPos, [NSValue valueWithCGPoint:want], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
+static void MovePage(UIView *v, CGFloat dy) { MovePageXY(v, 0, dy); }
+// 1.4.2: pages shrink a little while they travel and the arriving one grows back into place (iOS 26)
+static const void *kPageScale = &kPageScale;
+static double gArriveS = 1, gArriveV = 0; static int gArriveP = -1;
+static double PageScaleOf(UIView *v) { NSNumber *n = objc_getAssociatedObject(v, kPageScale); return n ? n.doubleValue : 1; }
 static void ApplyShrink(double s) {
     CATransform3D t = fabs(s - 1) < 0.0005 ? CATransform3DIdentity : CATransform3DMakeScale(s, s, 1);
     [CATransaction begin]; [CATransaction setDisableActions:YES];
-    for (UIView *m in ModuleMap().allValues) SetLayerT(m.layer, s, LayerDY(m.layer));
-    for (UIView *c in gCopyViews.allValues) SetLayerT(c.layer, s, LayerDY(c.layer));
+    for (UIView *m in ModuleMap().allValues) SetLayerT(m.layer, s * PageScaleOf(m), LayerDY(m.layer));
+    for (UIView *c in gCopyViews.allValues) SetLayerT(c.layer, s * PageScaleOf(c), LayerDY(c.layer));
     UIView *e = gEditing ? EditRoot(NO) : nil;
     for (UIView *x in e.subviews) if (x.tag == 4) x.layer.sublayerTransform = t;   // the glow follows its control
     [CATransaction commit];
@@ -4799,6 +4815,17 @@ static double PageFloatNow(void) {
                 if (!gScrOn && gEditing) UpdateEditUI(NO);
             }
         }
+        if (gArriveS != 1 || gArriveV != 0) {
+            // the arriving page grows back once it's nearly in place
+            if (!gScrOn || fabs(gArriveP - PageFloatNow()) < 0.2) {
+                double k = 170, c = 2 * sqrt(k) * 0.85;
+                gArriveV += (k * (1 - gArriveS) - c * gArriveV) * dt;
+                gArriveS += gArriveV * dt;
+                if (fabs(1 - gArriveS) < 0.0005 && fabs(gArriveV) < 0.005) { gArriveS = 1; gArriveV = 0; gArriveP = -1; }
+            }
+            busy = YES;
+            if (!gScrOn) ApplyPageVisibility();
+        }
         if (NO) {   // 1.3.11: per-row followers off (they lagged and stretched pages while dragging)
             double nf = PageFloatNow();
             if (gScrV > 1) gRowDir = 1; else if (gScrV < -1) gRowDir = -1;
@@ -4824,6 +4851,7 @@ static void ScrollToPageV(int p, double vel, BOOL useVel) {
     CGFloat y = PageOffset(MAX(0, MIN(PageCount() - 1, p)));
     if (!gScrOn || useVel) { [sv setContentOffset:sv.contentOffset animated:NO]; gScrY = sv.contentOffset.y; gScrV = useVel ? vel : 0; }
     gScrT = y; gScrOn = YES;
+    { int cur = (int)lround(PageFloatNow()); if (p != cur && !gEditing) { gArriveP = MAX(0, MIN(PageCount() - 1, p)); gArriveS = 0.93; gArriveV = 0; } }
     // iOS 26 throws the page: at least ~0.75 x the spring's own speed for the distance, at most 1.1 x
     double dist = gScrT - gScrY, w = sqrt(130.0);
     if (fabs(dist) > 20) {
@@ -4932,11 +4960,30 @@ static void ApplyPageVisibility(void) {
         double f = nf; (void)row;
         return (q - f) * H - (po[q] - off);
     };
+    UIView *rootV = gCCVC.viewIfLoaded;
+    CGPoint scr = CGPointMake(CGRectGetMidX(rootV.bounds), CGRectGetMidY(rootV.bounds));
+    // put a control: page shift, then scaled toward its page's center
+    void (^place)(UIView *, int, CGFloat) = ^(UIView *v, int q, CGFloat dy) {
+        double s = 1;
+        if (native && !anyExp) {
+            s = 1 - 0.08 * MIN(1.0, fabs(q - nf));
+            if (q == gArriveP) s *= gArriveS;
+        }
+        objc_setAssociatedObject(v, kPageScale, fabs(s - 1) < 0.0005 ? nil : @(s), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        SetLayerT(v.layer, gShrink * s, 0);
+        if (fabs(s - 1) < 0.0005 || !rootV || !v.superview) { MovePage(v, dy); return; }
+        CGPoint base = RealCenter(v);
+        CGPoint C = [rootV convertPoint:scr toView:v.superview];
+        C.y += (q - nf) * H;
+        CGPoint vis = CGPointMake(base.x, base.y + dy);
+        CGPoint nw = CGPointMake(C.x + (vis.x - C.x) * s, C.y + (vis.y - C.y) * s);
+        MovePageXY(v, nw.x - base.x, nw.y - base.y);
+    };
     [CATransaction begin]; [CATransaction setDisableActions:YES];
     for (NSString *k in gCopyViews) {
         C26Rect r; BOOL lr = LayoutRectFor(k, &r); int q = lr ? (int)r.origin.y / PAGE_ROWS : 0;
         UIView *c = gCopyViews[k]; CGFloat dy = shiftRow(q, lr ? (int)r.origin.y % PAGE_ROWS : 0);
-        SetLayerT(c.layer, gShrink, 0); MovePage(c, dy);
+        place(c, q, dy);
         if (native && !gEditing) c.userInteractionEnabled = fabs(q - nf) < 0.5;
     }
     [CATransaction commit];
@@ -4947,8 +4994,11 @@ static void ApplyPageVisibility(void) {
         CGFloat a = on ? MAX(0, MIN(1, 1 - fabs(q - f) * 1.4)) : 1;
         CGFloat dy = ModuleExpanded(m) ? 0 : shiftRow(q, (int)r.origin.y % PAGE_ROWS);
         if (native) a = fabs(q - nf) < 1.6 ? 1 : 0;
-        [CATransaction begin]; [CATransaction setDisableActions:YES]; SetLayerT(m.layer, gShrink, 0); [CATransaction commit];
-        if (!gCopyViews || ![gCopyViews.allValues containsObject:m]) MovePage(m, dy);
+        if (!gCopyViews || ![gCopyViews.allValues containsObject:m]) {
+            [CATransaction begin]; [CATransaction setDisableActions:YES];
+            if (ModuleExpanded(m)) { SetLayerT(m.layer, gShrink, 0); MovePage(m, 0); } else place(m, q, dy);
+            [CATransaction commit];
+        }
         alphaById[k] = @(a);
         if (ModuleExpanded(m)) a = 1;
         CALayer *mk = objc_getAssociatedObject(m, kPageMask);
