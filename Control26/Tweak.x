@@ -1146,12 +1146,22 @@ static void StyleExpanded(UIView *module) {
         CGRect vr = [volume convertRect:volume.bounds toView:module];
         // Small, and tucked right under the slider so it stays clear of
         // anything another tweak draws further down.
-        CGFloat w = 84, h = 28;
+        // 1.4.4: the current output's icon and name (AirPods, headphones, a speaker...) instead of a fixed AirPlay
+        UILabel *cl = (UILabel *)[cap viewWithTag:23];
+        NSString *rl = RouteLabel();
+        if (![cl.text isEqualToString:rl]) cl.text = rl;
+        CGFloat tw = ceil([rl sizeWithAttributes:@{NSFontAttributeName: cl.font}].width);
+        CGFloat h = 28, w = MIN(S.width - 40, 28 + tw + 12);
         CGFloat y = MIN(round(CGRectGetMaxY(vr) + 8), S.height - h - 6);
         SetFrame(cap, CGRectMake(round(S.width / 2 - w / 2), y, w, h));
         cap.layer.cornerRadius = h / 2;
-        SetFrame([cap viewWithTag:22], CGRectMake(9, (h - 15) / 2, 15, 15));
-        SetFrame([cap viewWithTag:23], CGRectMake(28, 0, w - 33, h));
+        UIView *pk = [cap viewWithTag:22];
+        SetFrame(pk, CGRectMake(9, (h - 15) / 2, 15, 15)); pk.alpha = 0;
+        UIImageView *ci = (UIImageView *)[cap viewWithTag:27];
+        if (![ci isKindOfClass:[UIImageView class]]) { ci = [UIImageView new]; ci.tag = 27; ci.tintColor = UIColor.whiteColor; ci.contentMode = UIViewContentModeScaleAspectFit; ci.userInteractionEnabled = NO; [((UIVisualEffectView *)cap).contentView addSubview:ci]; }
+        SetFrame(ci, CGRectMake(9, (h - 15) / 2, 15, 15));
+        SetRouteGlyph(ci, 13);
+        SetFrame(cl, CGRectMake(28, 0, w - 33, h));
         SetFrame([cap viewWithTag:25], CGRectMake(0, 0, w, h));
         cap.hidden = NO;
     } else cap.hidden = YES;
@@ -1266,6 +1276,14 @@ static void StyleModule(UIView *module) {
     SetFrame(glass, CGRectMake(S.width - m - d, m, d, d));
     SetFrame(air, CGRectInset(glass.frame, round(10 * s), round(10 * s)));
     SetFrame([o viewWithTag:9], CGRectInset(glass.frame, -4, -4));
+    {
+        UIImageView *ri = (UIImageView *)[o viewWithTag:10];
+        if (![ri isKindOfClass:[UIImageView class]]) { ri = [UIImageView new]; ri.tag = 10; ri.tintColor = UIColor.whiteColor; ri.contentMode = UIViewContentModeCenter; ri.userInteractionEnabled = NO; [o addSubview:ri]; }
+        SetFrame(ri, glass.frame);
+        SetRouteGlyph(ri, round(17 * s));
+        [o bringSubviewToFront:ri]; [o bringSubviewToFront:[o viewWithTag:9]];
+        air.alpha = 0;   // AVKit's own AirPlay glyph is replaced by the output icon
+    }
     [o bringSubviewToFront:[o viewWithTag:9]];
     glass.layer.cornerRadius = d / 2;
     air.hidden = glass.hidden = NO;
@@ -1404,6 +1422,30 @@ static NSString *RouteSymbol(void) {
     if (sym && ![UIImage systemImageNamed:sym]) sym = @"headphones";
     cached = sym;
     return sym;
+}
+// 1.4.4: what the AirPlay buttons show: the current output's icon and name (AirPods, headphones, a speaker...),
+// or AirPlay when it's the iPhone itself
+static NSString *RouteIcon(void) { return RouteSymbol() ?: @"airplayaudio"; }
+static NSString *RouteLabel(void) {
+    static NSString *cached; static CFTimeInterval at;
+    if (cached && CACurrentMediaTime() - at < 1.0) return cached;
+    at = CACurrentMediaTime();
+    NSString *n = nil;
+    @try {
+        AVAudioSessionPortDescription *o = [AVAudioSession sharedInstance].currentRoute.outputs.firstObject;
+        if (o && ![o.portType isEqualToString:AVAudioSessionPortBuiltInSpeaker] && ![o.portType isEqualToString:AVAudioSessionPortBuiltInReceiver] && o.portName.length) n = o.portName;
+    } @catch (__unused id e) {}
+    cached = n ?: @"AirPlay";
+    return cached;
+}
+static void SetRouteGlyph(UIImageView *iv, CGFloat pt) {
+    NSString *sym = RouteIcon();
+    NSString *key = [NSString stringWithFormat:@"%@|%.1f", sym, pt];
+    if ([iv.accessibilityIdentifier isEqualToString:key]) return;
+    iv.accessibilityIdentifier = key;
+    UIImage *img = [UIImage systemImageNamed:sym withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:pt weight:UIImageSymbolWeightSemibold]];
+    if (!iv.image) { iv.image = img; return; }
+    [UIView transitionWithView:iv duration:0.2 options:UIViewAnimationOptionTransitionCrossDissolve animations:^{ iv.image = img; } completion:nil];
 }
 static NSString *GlyphSymbol(int kind, float v) {
     if (kind == 1) return v < 0.5 ? @"sun.min.fill" : @"sun.max.fill";
@@ -4116,14 +4158,19 @@ static BOOL SPan(id self, SEL _cmd, id g) {
 static BOOL gScrOn;
 static void StylePocket(void);
 static void (*origOVScroll)(id, SEL, id);
+// 1.4.4: is a page moving (finger, our spring or iOS's glide)? Heavy refreshes wait until it stops, so no frame is late.
+static BOOL PagesMoving(void) {
+    UIScrollView *s = KV(gCCVC, @"overlayScrollView");
+    return gScrOn || ([s isKindOfClass:[UIScrollView class]] && (s.tracking || s.dragging || s.decelerating));
+}
 static void OVScroll(id self, SEL _cmd, id sv) {
     origOVScroll(self, _cmd, sv);
     static CFTimeInterval lastHeavy;
     CFTimeInterval now = CACurrentMediaTime();
-    BOOL heavy = !gScrOn || now - lastHeavy > 0.25;   // the full refresh at most 4 times a second while a page glides
+    BOOL heavy = !PagesMoving() && now - lastHeavy > 0.25;
     if (heavy) lastHeavy = now;
     if (heavy && gEditing && !gResizing && !gClosing) { @try { UpdateEditUI(NO); } @catch (__unused id e) {} }
-    if (!gClosing) { @try { StylePocket(); if (heavy || gEditing) StyleCopies(); ApplyPageVisibility(); if (heavy) PlaceDots(); } @catch (__unused id e) {} }
+    if (!gClosing) { @try { if (heavy) StylePocket(); if (heavy || (gEditing && !PagesMoving())) StyleCopies(); ApplyPageVisibility(); if (heavy) PlaceDots(); } @catch (__unused id e) {} }
 }
 static void (*origOVLayout)(id, SEL);
 static void OVLayout(UIViewController *self, SEL _cmd) {
@@ -4448,7 +4495,14 @@ static void SeekTo(double t) {
         _next.frame = CGRectMake(x + third * 2.5 - 22, cy - 22, 44, 44);
         _progress.frame = CGRectMake(x, S.height - pad - 10, w, 14);
         _elapsed.hidden = _remain.hidden = _volume.hidden = _volLo.hidden = _volHi.hidden = _star.hidden = _airCap.hidden = YES;
-        [self viewWithTag:91].frame = _route.frame; [self bringSubviewToFront:[self viewWithTag:91]];
+        {
+            UIImageView *ri = (UIImageView *)[self viewWithTag:92];
+            if (![ri isKindOfClass:[UIImageView class]]) { ri = [UIImageView new]; ri.tag = 92; ri.tintColor = UIColor.whiteColor; ri.contentMode = UIViewContentModeCenter; ri.userInteractionEnabled = NO; [self addSubview:ri]; }
+            ri.hidden = NO; ri.frame = _route.frame; SetRouteGlyph(ri, 16);
+            _route.alpha = 1;
+            for (UIView *sv in _route.subviews) sv.alpha = 0;   // AVKit's glyph off, its round background stays
+        }
+        [self viewWithTag:91].frame = _route.frame; [self bringSubviewToFront:[self viewWithTag:92]]; [self bringSubviewToFront:[self viewWithTag:91]];
         return;
     }
     _elapsed.hidden = _remain.hidden = _volume.hidden = _volLo.hidden = _volHi.hidden = _star.hidden = _airCap.hidden = NO;
@@ -4498,18 +4552,21 @@ static void SeekTo(double t) {
     _volLo.frame = CGRectMake(pad, vy - 8, 15, 16); _volHi.frame = CGRectMake(S.width - pad - 24, vy - 8, 24, 16);
     _volume.frame = CGRectMake(pad + 28, vy - 8, W - 62, 16);
     y += 50;
-    // 1.4.0: a smaller pill sized to its label (iOS 26)
+    // 1.4.0: a smaller pill sized to its label (iOS 26); 1.4.4: the current output's icon and name
     UILabel *al = (UILabel *)[_airCap viewWithTag:2];
+    { NSString *rl = RouteLabel(); if (![al.text isEqualToString:rl]) al.text = rl; SetRouteGlyph((UIImageView *)[_airCap viewWithTag:1], 13); }
     CGFloat tw = ceil([al.text ?: @"" sizeWithAttributes:@{NSFontAttributeName: al.font}].width);
     CGFloat ch = 36, cw = MIN(W, 16 + 17 + 7 + tw + 18);
     _airCap.frame = CGRectMake((S.width - cw) / 2, y + 2, cw, ch); _airCap.layer.cornerRadius = ch / 2;
     [_airCap viewWithTag:1].frame = CGRectMake(16, (ch - 16) / 2, 17, 16);
     al.frame = CGRectMake(16 + 17 + 7, 0, tw + 2, ch);
     _route.frame = _airCap.frame; _route.alpha = 0.02;
+    [self viewWithTag:92].hidden = YES;
     [self viewWithTag:91].frame = _airCap.frame; [self bringSubviewToFront:[self viewWithTag:91]];
 }
 - (void)refresh {
     FetchNowPlaying();
+    { NSString *rk = [RouteLabel() stringByAppendingString:RouteIcon()]; if (![rk isEqualToString:objc_getAssociatedObject(self, kLastValue)]) { objc_setAssociatedObject(self, kLastValue, rk, OBJC_ASSOCIATION_RETAIN_NONATOMIC); [self setNeedsLayout]; } }
     BOOL idle = gNPTitle.length == 0;
     if (idle != _idle) {
         _idle = idle;
@@ -4915,7 +4972,10 @@ static double PageFloatNow(void) {
                 double k = 130, c = 2 * sqrt(k) * 0.74;   // 1.3.11: fitted frame by frame to iOS 26's page snap
                 gScrV += (k * (gScrT - gScrY) - c * gScrV) * dt;
                 gScrY += gScrV * dt;
-                if (fabs(gScrT - gScrY) < 0.3 && fabs(gScrV) < 4) { gScrY = gScrT; gScrOn = NO; }
+                if (fabs(gScrT - gScrY) < 0.3 && fabs(gScrV) < 4) {
+                    gScrY = gScrT; gScrOn = NO;
+                    dispatch_async(dispatch_get_main_queue(), ^{ @try { Tick(); } @catch (__unused id e) {} });
+                }
                 else busy = YES;
                 sv.contentOffset = CGPointMake(sv.contentOffset.x, gScrY);
                 if (!gScrOn && gEditing) UpdateEditUI(NO);
@@ -5230,10 +5290,12 @@ static NSString *PageSymbol(int p) {
 }
 // 1.3.4: is any control opened up (brightness, volume, music, connectivity, ...)?
 static BOOL AnyModuleOpenRaw(void);
+static BOOL PagesMoving(void);
 static BOOL AnyModuleOpen(void) {
     static BOOL last;
     CFTimeInterval now = CACurrentMediaTime();
     if (now - gOpenCacheAt < 0.08) return last;
+    if (gOpenCacheAt > 0 && now - gOpenCacheAt < 0.5 && PagesMoving() && now - gOpeningAt > 1.2) return last;   // 1.4.4: cheaper while a page moves
     gOpenCacheAt = now; last = AnyModuleOpenRaw();
     return last;
 }
@@ -5556,6 +5618,7 @@ static void StylePocket(void) {
     HidePocketBlur(pocket, 0);
 }
 static void Tick(void) {
+    if (!gClosing && gCCVC.viewIfLoaded.window && PagesMoving()) return;   // 1.4.4: catch up once the page stops
     BOOL anyVisible = NO;
     UIWindow *win = nil;
     for (UIView *m in [gMediaViews allObjects]) {
