@@ -125,6 +125,7 @@
 #import <objc/runtime.h>
 #import <dlfcn.h>
 #import <AVKit/AVKit.h>
+#import <AVFoundation/AVFoundation.h>
 #import <objc/message.h>
 #import <substrate.h>
 #import <mach-o/dyld.h>
@@ -154,6 +155,7 @@
 static BOOL gNoAuto = YES;
 static BOOL gEditUI = YES;
 static __weak UIViewController *gCCVC;   // Control Center (edit mode)
+static NSString *gPowerDebug = @"-";       // 1.3.0
 static NSString *gEditDebug = @"-";
 static void StopAutoBrightness(void);
 static BOOL gEnabled = YES, gMusic = YES, gColors = YES, gBounce = YES, gDebug = NO, gJelly = YES, gConn = YES;
@@ -1247,6 +1249,32 @@ static NSArray *AllAppleGlyphs(UIView *slider) {
     return out;
 }
 
+// 1.3.0: what's playing the sound: AirPods / AirPods Pro / Max, Beats, wired headphones, Bluetooth, AirPlay, car
+static NSString *RouteSymbol(void) {
+    static NSString *cached; static CFTimeInterval at;
+    if (CACurrentMediaTime() - at < 1.0) return cached;
+    at = CACurrentMediaTime();
+    NSString *sym = nil;
+    @try {
+        AVAudioSessionPortDescription *o = [AVAudioSession sharedInstance].currentRoute.outputs.firstObject;
+        NSString *t = o.portType, *n = o.portName.lowercaseString ?: @"";
+        if ([t isEqualToString:AVAudioSessionPortHeadphones]) sym = @"headphones";
+        else if ([t isEqualToString:AVAudioSessionPortBluetoothA2DP] || [t isEqualToString:AVAudioSessionPortBluetoothHFP] || [t isEqualToString:AVAudioSessionPortBluetoothLE]) {
+            if ([n containsString:@"airpods max"]) sym = @"airpodsmax";
+            else if ([n containsString:@"airpods pro"]) sym = @"airpodspro";
+            else if ([n containsString:@"airpods"]) sym = @"airpods";
+            else if ([n containsString:@"beats"]) sym = @"beats.headphones";
+            else if ([n containsString:@"speaker"] || [n containsString:@"jbl"] || [n containsString:@"boom"] || [n containsString:@"sonos"] || [n containsString:@"bose"]) sym = @"hifispeaker.fill";
+            else sym = @"headphones";
+        }
+        else if ([t isEqualToString:AVAudioSessionPortAirPlay]) sym = @"airplayaudio";
+        else if ([t isEqualToString:AVAudioSessionPortCarAudio]) sym = @"car.fill";
+        else if ([t isEqualToString:AVAudioSessionPortUSBAudio] || [t isEqualToString:AVAudioSessionPortLineOut]) sym = @"headphones";
+    } @catch (__unused id e) {}
+    if (sym && ![UIImage systemImageNamed:sym]) sym = @"headphones";
+    cached = sym;
+    return sym;
+}
 static NSString *GlyphSymbol(int kind, float v) {
     if (kind == 1) return v < 0.5 ? @"sun.min.fill" : @"sun.max.fill";
     if (v <= 0.001) return @"speaker.slash.fill";
@@ -1315,7 +1343,8 @@ static void StyleSlider(UIView *slider) {
     CGFloat side = MAX(MAX(gr.size.width, gr.size.height), 30);
     SetFrame(mine, CGRectMake(CGRectGetMidX(gr) - side / 2, CGRectGetMidY(gr) - side / 2, side, side));
     float v = SliderValue(slider);
-    NSString *sym = GlyphSymbol(kind, v < 0 ? 0.5 : v);
+    NSString *route = kind == 2 ? RouteSymbol() : nil;
+    NSString *sym = route ?: GlyphSymbol(kind, v < 0 ? 0.5 : v);
     if (![objc_getAssociatedObject(mine, kLastValue) isEqual:sym]) {
         UIImage *img = [UIImage systemImageNamed:sym withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:24 weight:UIImageSymbolWeightSemibold]];
         BOOL first = objc_getAssociatedObject(mine, kLastValue) == nil;
@@ -1328,6 +1357,7 @@ static void StyleSlider(UIView *slider) {
     CGFloat fillTop = slider.bounds.size.height * (1.0 - MAX(0, MIN(1, v)));
     BOOL covered = CGRectGetMidY(mine.frame) >= fillTop;
     UIColor *c = covered ? (kind == 1 ? SUN_COLOR : VOLUME_COLOR) : UIColor.whiteColor;
+    if (route) c = covered ? [UIColor colorWithWhite:0.32 alpha:1] : UIColor.whiteColor;   // the device icon, gray like Apple's
     if (![mine.tintColor isEqual:c])
         [UIView animateWithDuration:0.2 delay:0 options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState
                          animations:^{ mine.tintColor = c; } completion:nil];
@@ -2371,7 +2401,7 @@ static void UpdateDebug(UIWindow *w) {
         l.clipsToBounds = YES;
         [w addSubview:l];
     }
-    NSString *text = [NSString stringWithFormat:@" Control26 1.2 debug\n music: %@\n cmds: %@\n conn: %@\n sliders: %@\n edit: %@ cc=%@", gMusicDebug, gCmdDebug, gConnDebug, gSliderDebug, gEditDebug, gCCVC ? NSStringFromClass([gCCVC class]) : @"-"];
+    NSString *text = [NSString stringWithFormat:@" Control26 1.2 debug\n music: %@\n cmds: %@\n conn: %@\n sliders: %@\n edit: %@ cc=%@", gMusicDebug, gCmdDebug, gConnDebug, gSliderDebug, [gEditDebug stringByAppendingFormat:@" | power: %@", gPowerDebug], gCCVC ? NSStringFromClass([gCCVC class]) : @"-"];
     if (![l.text isEqualToString:text]) l.text = text;
     CGFloat width = w.bounds.size.width - 24;
     CGSize s = [l sizeThatFits:CGSizeMake(width, CGFLOAT_MAX)];
@@ -2844,8 +2874,17 @@ static UIButton *GlassButton(NSString *symbol, CGFloat pt) {
     b.layer.cornerCurve = kCACornerCurveContinuous;
     return b;
 }
+static UIButton *PlainButton(NSString *symbol, CGFloat pt) {
+    UIButton *b = [UIButton buttonWithType:UIButtonTypeCustom];
+    if (symbol) [b setImage:[UIImage systemImageNamed:symbol withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:pt weight:UIImageSymbolWeightSemibold]] forState:UIControlStateNormal];
+    b.tintColor = UIColor.whiteColor;
+    [b setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
+    b.layer.shadowColor = UIColor.blackColor.CGColor; b.layer.shadowOpacity = 0.25; b.layer.shadowRadius = 6; b.layer.shadowOffset = CGSizeZero;
+    return b;
+}
 static void RoundGlass(UIButton *b) {
     UIView *fx = [b viewWithTag:1];
+    if (!fx) return;   // a plain button
     fx.frame = b.bounds;
     fx.layer.borderWidth = gStyle18 ? 0 : 1;
     fx.layer.cornerRadius = MIN(b.bounds.size.width, b.bounds.size.height) / 2;
@@ -2863,6 +2902,7 @@ static void EnterEdit(void);
 static void ExitEdit(BOOL animated);
 static UIView *EditRoot(BOOL make);
 static void ShowPowerOff(void);
+static void ShowApplePowerOff(void);
 static void ShowAddSheet(void);
 static CGAffineTransform SheetFromButton(UIView *panel);
 static void RemoveModule(NSString *ident);
@@ -2907,6 +2947,51 @@ static NSString *ModuleAtPoint(CGPoint p) {
 }
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)g shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)o { return NO; }
 @end
+// 1.3.0: empty space: tap it to finish editing, hold it to start (iOS 18 / 26)
+static BOOL PointOnControl(UIView *root, CGPoint pr) {
+    UIView *h = [root hitTest:pr withEvent:nil];
+    for (UIView *x = h; x && x != root; x = x.superview) {
+        if ([x isKindOfClass:[UIControl class]] && x.bounds.size.width < root.bounds.size.width * 0.6) return YES;   // + / power / page icons / badges / buttons
+        if (x.tag == 1 || x.tag == 2) { UIView *e = EditRoot(NO); if (e && x.superview == e) return YES; }  // resize handle, minus badge
+    }
+    for (UIView *m in ModuleMap().allValues) {
+        if (!m.window || m.hidden || m.alpha < 0.05) continue;
+        CALayer *pm = objc_getAssociatedObject(m, kPageMask);
+        if (pm && m.layer.mask == pm && pm.opacity < 0.5) continue;
+        if (CGRectContainsPoint([m convertRect:m.bounds toView:root], pr)) return YES;
+    }
+    return NO;
+}
+@interface C26EmptyGate : NSObject <UIGestureRecognizerDelegate>
+@end
+@implementation C26EmptyGate
+- (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)g {
+    UIView *root = gCCVC.viewIfLoaded;
+    if (!root || gClosing || !gEnabled || !gEditUI) return NO;
+    if ([root viewWithTag:ADDSHEET_TAG] || [root viewWithTag:PRESET_TAG] || [root viewWithTag:POWERUI_TAG]) return NO;
+    BOOL exitTap = [g.name isEqualToString:@"c26.exittap"];
+    if (exitTap != gEditing) return NO;
+    CGPoint pr = [g locationInView:root];
+    if (pr.y < root.safeAreaInsets.top + 10) return NO;   // the status bar line
+    return !PointOnControl(root, pr);
+}
+// our tap wins over Control Center's own "tap outside to close"
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)g shouldBeRequiredToFailByGestureRecognizer:(UIGestureRecognizer *)o {
+    return [g.name isEqualToString:@"c26.exittap"] && [o isKindOfClass:[UITapGestureRecognizer class]] && ![o.name hasPrefix:@"c26."];
+}
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)g shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)o { return NO; }
+@end
+static void InstallEmptyGestures(UIView *root) {
+    if (!root) return;
+    for (UIGestureRecognizer *x in root.gestureRecognizers) if ([x.name isEqualToString:@"c26.exittap"]) return;
+    static C26EmptyGate *gate; if (!gate) gate = [C26EmptyGate new];
+    UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc] initWithTarget:[C26EditCtl shared] action:@selector(emptyTap:)];
+    tap.name = @"c26.exittap"; tap.delegate = gate; tap.cancelsTouchesInView = YES;
+    [root addGestureRecognizer:tap];
+    UILongPressGestureRecognizer *hold = [[UILongPressGestureRecognizer alloc] initWithTarget:[C26EditCtl shared] action:@selector(emptyHold:)];
+    hold.name = @"c26.holdedit"; hold.delegate = gate; hold.minimumPressDuration = 0.5; hold.allowableMovement = 12; hold.cancelsTouchesInView = YES;
+    [root addGestureRecognizer:hold];
+}
 static void InstallMoveGesture(void) {
     UIView *root = gCCVC.viewIfLoaded;
     if (!root) return;
@@ -2927,7 +3012,22 @@ static void InstallMoveGesture(void) {
 + (instancetype)shared { static C26EditCtl *s; static dispatch_once_t o; dispatch_once(&o, ^{ s = [C26EditCtl new]; }); return s; }
 - (void)plus:(UIButton *)b { Pop(b); [[UISelectionFeedbackGenerator new] selectionChanged]; if (gEditing) ExitEdit(YES); else EnterEdit(); }
 - (void)power:(UIButton *)b { Pop(b); [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleMedium] impactOccurred]; ShowPowerOff(); }
+// 1.3.0: like iOS 18 / 26: hold the power button, let go -> Apple's own "slide to power off"
+- (void)powerHold:(UILongPressGestureRecognizer *)g {
+    UIView *b = g.view;
+    if (g.state == UIGestureRecognizerStateBegan) {
+        [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleMedium] impactOccurred];
+        [UIView animateWithDuration:0.18 animations:^{ b.transform = CGAffineTransformMakeScale(1.12, 1.12); }];
+    } else if (g.state == UIGestureRecognizerStateEnded) {
+        [UIView animateWithDuration:0.4 delay:0 usingSpringWithDamping:0.5 initialSpringVelocity:0 options:0 animations:^{ b.transform = CGAffineTransformIdentity; } completion:nil];
+        ShowApplePowerOff();
+    } else if (g.state == UIGestureRecognizerStateCancelled || g.state == UIGestureRecognizerStateFailed) {
+        [UIView animateWithDuration:0.25 animations:^{ b.transform = CGAffineTransformIdentity; }];
+    }
+}
 - (void)add:(UIButton *)b { Pop(b); ShowAddSheet(); }
+- (void)emptyTap:(UITapGestureRecognizer *)g { if (g.state == UIGestureRecognizerStateEnded && gEditing) { [[UISelectionFeedbackGenerator new] selectionChanged]; ExitEdit(YES); } }
+- (void)emptyHold:(UILongPressGestureRecognizer *)g { if (g.state == UIGestureRecognizerStateBegan && !gEditing) { [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleMedium] impactOccurred]; EnterEdit(); } }
 - (void)minus:(UIButton *)b {
     NSString *ident = objc_getAssociatedObject(b, kEditIdent);
     [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight] impactOccurred];
@@ -3092,6 +3192,7 @@ static void PlaceTopButtons(UIViewController *vc) {
     { UIView *old = KV(vc, @"overlayContainerView"); if ([old isKindOfClass:[UIView class]] && old != host) { [[old viewWithTag:TOPPLUS_TAG] removeFromSuperview]; [[old viewWithTag:TOPPOWER_TAG] removeFromSuperview]; } }
     UIButton *plus = (UIButton *)[host viewWithTag:TOPPLUS_TAG], *pw = (UIButton *)[host viewWithTag:TOPPOWER_TAG];
     if (!gEnabled || !gEditUI) { [plus removeFromSuperview]; [pw removeFromSuperview]; return; }
+    @try { InstallEmptyGestures(host); } @catch (__unused id ex) {}
     UIView *cv = CollectionView();
     UIWindow *w = host.window;
     if (!w || cv.window != w) return;
@@ -3102,12 +3203,17 @@ static void PlaceTopButtons(UIViewController *vc) {
     }
     if (!pw) {
         pw = GlassButton(@"power", 17); pw.tag = TOPPOWER_TAG;
-        [pw addTarget:[C26EditCtl shared] action:@selector(power:) forControlEvents:UIControlEventTouchUpInside];
+        UILongPressGestureRecognizer *hold = [[UILongPressGestureRecognizer alloc] initWithTarget:[C26EditCtl shared] action:@selector(powerHold:)];
+        hold.minimumPressDuration = 0.45; hold.allowableMovement = 30;
+        [pw addGestureRecognizer:hold];
         [host addSubview:pw];
     }
     BOOL landscape = w.bounds.size.width > w.bounds.size.height;
-    plus.hidden = landscape; pw.hidden = landscape;
-    if (landscape) return;
+    // 1.3.0: in edit mode there's no ✓ / power: tap an empty spot to finish (iOS 18 / 26)
+    BOOL hideTop = landscape || gEditing;
+    if (plus.hidden != hideTop && !landscape && !gEditing) { plus.alpha = 0; pw.alpha = 0; }
+    plus.hidden = hideTop; pw.hidden = hideTop;
+    if (hideTop) return;
     C26Grid gr = GridIn(cv);
     if (!gr.ok) return;
     CGRect r0 = [cv convertRect:GridCell(gr, 0, 0) toView:nil], r3 = [cv convertRect:GridCell(gr, 3, 0) toView:nil];
@@ -3422,9 +3528,9 @@ static void UpdateEditUI(BOOL animated) {
     UIView *root = gCCVC.viewIfLoaded;
     UIButton *add = (UIButton *)[e viewWithTag:ADDBTN_TAG];
     if (!add) {
-        add = GlassButton(@"plus.circle.fill", 17); add.tag = ADDBTN_TAG;
+        add = PlainButton(@"plus.circle.fill", 20); add.tag = ADDBTN_TAG;   // 1.3.0: plain, like iOS 18 / 26
         [add setTitle:@"  Add a Control" forState:UIControlStateNormal];
-        add.titleLabel.font = [UIFont systemFontOfSize:17 weight:UIFontWeightSemibold];
+        add.titleLabel.font = [UIFont systemFontOfSize:19 weight:UIFontWeightSemibold];
         [add addTarget:[C26EditCtl shared] action:@selector(add:) forControlEvents:UIControlEventTouchUpInside];
         add.alpha = 0; [e addSubview:add];
     }
@@ -3630,6 +3736,72 @@ static void PowerOffNow(void) {
     [UIView animateWithDuration:0.45 delay:0 usingSpringWithDamping:0.7 initialSpringVelocity:0 options:0 animations:^{ knob.center = CGPointMake(minX, knob.center.y); hint.alpha = 1; } completion:nil];
 }
 @end
+static BOOL gOurPowerDown;          // the power-off screen on screen was opened from our button
+static BOOL gRelockedForPower;      // Face ID is off until the passcode is entered (like Apple's)
+static void DismissCC(void) {
+    Class C = NSClassFromString(@"SBControlCenterController");
+    id cc = [C respondsToSelector:@selector(sharedInstance)] ? ((id (*)(id, SEL))objc_msgSend)(C, @selector(sharedInstance)) : nil;
+    SEL d = NSSelectorFromString(@"dismissAnimated:");
+    if ([cc respondsToSelector:d]) ((void (*)(id, SEL, BOOL))objc_msgSend)(cc, d, YES);
+}
+static void ShowApplePowerOff(void) {
+    id app = UIApplication.sharedApplication;
+    id btn = [app respondsToSelector:NSSelectorFromString(@"lockHardwareButton")] ? ((id (*)(id, SEL))objc_msgSend)(app, NSSelectorFromString(@"lockHardwareButton")) : nil;
+    id acts = [btn respondsToSelector:NSSelectorFromString(@"buttonActions")] ? ((id (*)(id, SEL))objc_msgSend)(btn, NSSelectorFromString(@"buttonActions")) : nil;
+    SEL show = NSSelectorFromString(@"_showPowerDownTransientOverlayOnForceReset");
+    if (![acts respondsToSelector:show]) {
+        gPowerDebug = [NSString stringWithFormat:@"no Apple power-off (btn=%@ acts=%@) -> own", NSStringFromClass([btn class]), NSStringFromClass([acts class])];
+        ShowPowerOff();   // never happens on iOS 14-16; kept so the button always does something
+        return;
+    }
+    gPowerDebug = @"apple";
+    DismissCC();
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        @try { gOurPowerDown = YES; ((void (*)(id, SEL))objc_msgSend)(acts, show); }
+        @catch (NSException *ex) { gOurPowerDown = NO; gPowerDebug = [NSString stringWithFormat:@"apple failed: %@", ex.reason]; }
+    });
+}
+// cancelled: back to the Lock Screen, and Face ID stays off until the passcode is entered
+static void RelockAfterPowerCancel(void) {
+    if (!gOurPowerDown) return;
+    gOurPowerDown = NO;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.45 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        @try {
+            Class L = NSClassFromString(@"SBLockScreenManager");
+            id lm = [L respondsToSelector:@selector(sharedInstance)] ? ((id (*)(id, SEL))objc_msgSend)(L, @selector(sharedInstance)) : nil;
+            SEL bio = NSSelectorFromString(@"setBiometricAutoUnlockingDisabled:forReason:");
+            if ([lm respondsToSelector:bio]) { ((void (*)(id, SEL, BOOL, id))objc_msgSend)(lm, bio, YES, @"com.nano.control26.poweroff"); gRelockedForPower = YES; }
+            SEL lk = NSSelectorFromString(@"lockUIFromSource:withOptions:");
+            if ([lm respondsToSelector:lk]) ((void (*)(id, SEL, int, id))objc_msgSend)(lm, lk, 1, nil);
+            gPowerDebug = [NSString stringWithFormat:@"cancelled -> locked (faceid off=%d)", gRelockedForPower];
+        } @catch (__unused id ex) {}
+    });
+}
+static void (*origPDCancel)(id, SEL, id), (*origPDCancelBtn)(id, SEL, id), (*origPDIdle)(id, SEL, id), (*origPDPower)(id, SEL, id);
+static void PDCancel(id self, SEL _cmd, id v) { origPDCancel(self, _cmd, v); RelockAfterPowerCancel(); }
+static void PDCancelBtn(id self, SEL _cmd, id v) { origPDCancelBtn(self, _cmd, v); RelockAfterPowerCancel(); }
+static void PDIdle(id self, SEL _cmd, id v) { origPDIdle(self, _cmd, v); RelockAfterPowerCancel(); }
+static void PDPower(id self, SEL _cmd, id v) { gOurPowerDown = NO; origPDPower(self, _cmd, v); }
+static BOOL (*origUnlockUI)(id, SEL, int, id);
+static BOOL UnlockUI(id self, SEL _cmd, int src, id opts) {
+    BOOL r = origUnlockUI(self, _cmd, src, opts);
+    if (r && gRelockedForPower) {   // passcode entered: Face ID back on
+        gRelockedForPower = NO;
+        SEL bio = NSSelectorFromString(@"setBiometricAutoUnlockingDisabled:forReason:");
+        if ([self respondsToSelector:bio]) ((void (*)(id, SEL, BOOL, id))objc_msgSend)(self, bio, NO, @"com.nano.control26.poweroff");
+    }
+    return r;
+}
+static void InstallPowerHooks(void) {
+    static BOOL done; if (done) return; done = YES;
+    Class PD = NSClassFromString(@"SBPowerDownViewController");
+    #define PH(C, sel, fn, orig) if (C && class_getInstanceMethod(C, NSSelectorFromString(sel))) MSHookMessageEx(C, NSSelectorFromString(sel), (IMP)fn, (IMP *)&orig)
+    PH(PD, @"powerDownViewRequestCancel:", PDCancel, origPDCancel);
+    PH(PD, @"powerDownViewDidReceiveCancelButtonAction:", PDCancelBtn, origPDCancelBtn);
+    PH(PD, @"powerDownViewDidFireIdleTimer:", PDIdle, origPDIdle);
+    PH(PD, @"powerDownViewRequestPowerDown:", PDPower, origPDPower);
+    PH(NSClassFromString(@"SBLockScreenManager"), @"unlockUIFromSource:withOptions:", UnlockUI, origUnlockUI);
+}
 static void ShowPowerOff(void) {
     UIWindow *w = gCCVC.viewIfLoaded.window;
     if (!w || [w viewWithTag:POWERUI_TAG]) return;
@@ -3735,7 +3907,14 @@ static void DismissAnim(id self, SEL _cmd, BOOL animated, id done) { StartClosin
 static id (*origBeginPresent)(id, SEL, BOOL, BOOL);
 static void DropInModules(UIViewController *ov);
 static id BeginPresent(id self, SEL _cmd, BOOL animated, BOOL interactive) {
+    // 1.3.0: already open on screen (a pull-down on the open Control Center, a cancelled close):
+    // no drop-in animation again, and edit mode stays as it is
+    UIViewController *vc = self;
+    UIView *cvv = CollectionView();
+    CGFloat a = 1; for (UIView *q = cvv; q && q != vc.viewIfLoaded; q = q.superview) a *= q.alpha;
+    BOOL alreadyUp = vc.isViewLoaded && vc.view.window && !vc.view.window.hidden && cvv.window && a > 0.9 && !gClosing;
     gClosing = NO;
+    if (alreadyUp) return origBeginPresent(self, _cmd, animated, interactive);
     @try { if (gEditing) ExitEdit(NO); } @catch (__unused id e) {}
     HideOurModules(NO);
     id r = origBeginPresent(self, _cmd, animated, interactive);
@@ -4499,11 +4678,15 @@ static NSString *PageSymbol(int p) {
     if (p == 0) return @"heart.fill";
     NSDictionary *mm = ModuleMap();
     NSString *best = nil; unsigned long long area = 0;
+    BOOL music = NO;
     for (NSString *k in mm) {
         C26Rect r;
         if (!LayoutRectFor(k, &r) || (int)r.origin.y / PAGE_ROWS != p) continue;
-        if (r.size.width * r.size.height > area) { area = r.size.width * r.size.height; best = k.lowercaseString; }
+        NSString *lk = k.lowercaseString;
+        if ([lk containsString:@"nowplaying"] || [lk containsString:@"media"]) music = YES;   // 1.3.0: Music anywhere on the page
+        if (r.size.width * r.size.height > area) { area = r.size.width * r.size.height; best = lk; }
     }
+    if (music) return @"music.note";
     if ([best containsString:@"connectivity"]) return @"antenna.radiowaves.left.and.right";
     if ([best containsString:@"nowplaying"] || [best containsString:@"media"]) return @"music.note";
     if ([best containsString:@"home"]) return @"house.fill";
@@ -4706,7 +4889,7 @@ static void PlacePresetButton(UIView *e) {
     UIView *add = [e viewWithTag:ADDBTN_TAG];
     if (!add) return;
     if (!b) {
-        b = GlassButton(@"square.stack.3d.up.fill", 17); b.tag = PRESETBTN_TAG;
+        b = PlainButton(@"square.stack.3d.up.fill", 20); b.tag = PRESETBTN_TAG;
         [b addTarget:[C26PresetCtl shared] action:@selector(open:) forControlEvents:UIControlEventTouchUpInside];
         b.alpha = 0; [e addSubview:b];
         [UIView animateWithDuration:0.35 animations:^{ b.alpha = 1; }];
@@ -4939,6 +5122,7 @@ static void TryLateHooks(void) {
     if (!gJ2Hooked && NSClassFromString(@"CCUIButtonModuleView"))      { gJ2Hooked = YES; InitJ2(); }
     if (!gConnHooked && NSClassFromString(@"CCUILabeledRoundButton"))  { gConnHooked = YES; InitConn(); }
     @try { TryEditHooks(); } @catch (__unused id e) {}
+    @try { InstallPowerHooks(); } @catch (__unused id e) {}
 }
 
 static void StartLateHooks(void) {
