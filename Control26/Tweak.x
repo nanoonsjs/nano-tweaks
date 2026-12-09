@@ -1357,7 +1357,7 @@ static void StyleSlider(UIView *slider) {
     CGFloat fillTop = slider.bounds.size.height * (1.0 - MAX(0, MIN(1, v)));
     BOOL covered = CGRectGetMidY(mine.frame) >= fillTop;
     UIColor *c = covered ? (kind == 1 ? SUN_COLOR : VOLUME_COLOR) : UIColor.whiteColor;
-    if (route) c = covered ? [UIColor colorWithWhite:0.32 alpha:1] : UIColor.whiteColor;   // the device icon, gray like Apple's
+    // the device icon takes the same blue as the speaker
     if (![mine.tintColor isEqual:c])
         [UIView animateWithDuration:0.2 delay:0 options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState
                          animations:^{ mine.tintColor = c; } completion:nil];
@@ -2903,6 +2903,7 @@ static void ExitEdit(BOOL animated);
 static UIView *EditRoot(BOOL make);
 static void ShowPowerOff(void);
 static void ShowApplePowerOff(void);
+static void ShowApplePowerOffForceReset(void);
 static void ShowAddSheet(void);
 static CGAffineTransform SheetFromButton(UIView *panel);
 static void RemoveModule(NSString *ident);
@@ -3744,7 +3745,46 @@ static void DismissCC(void) {
     SEL d = NSSelectorFromString(@"dismissAnimated:");
     if ([cc respondsToSelector:d]) ((void (*)(id, SEL, BOOL))objc_msgSend)(cc, d, YES);
 }
+@interface C26PowerDelegate : NSObject
+@end
+static void RelockAfterPowerCancel(void);
+@implementation C26PowerDelegate
++ (instancetype)shared { static C26PowerDelegate *d; static dispatch_once_t o; dispatch_once(&o, ^{ d = [C26PowerDelegate new]; }); return d; }
+- (id)workspace {
+    Class W = NSClassFromString(@"SBMainWorkspace");
+    return [W respondsToSelector:@selector(sharedInstance)] ? ((id (*)(id, SEL))objc_msgSend)(W, @selector(sharedInstance)) : nil;
+}
+- (void)powerDownViewControllerRequestsDismissal:(id)vc {
+    id ws = [self workspace]; SEL d = NSSelectorFromString(@"dismissTransientOverlayViewController:animated:completion:");
+    if ([ws respondsToSelector:d]) ((BOOL (*)(id, SEL, id, BOOL, id))objc_msgSend)(ws, d, vc, YES, nil);
+    RelockAfterPowerCancel();
+}
+- (void)powerDownViewControllerRequestsPowerDown:(id)vc { gOurPowerDown = NO; PowerOffNow(); }
+- (void)powerDownViewControllerDidDisappear:(id)vc {}
+@end
+static BOOL PresentPowerDownVC(void) {
+    Class PD = NSClassFromString(@"SBPowerDownViewController");
+    id ws = [[C26PowerDelegate shared] workspace];
+    SEL pres = NSSelectorFromString(@"presentTransientOverlayViewController:animated:completion:");
+    if (!PD || ![ws respondsToSelector:pres]) return NO;
+    UIViewController *vc = [[PD alloc] init];
+    if ([vc respondsToSelector:NSSelectorFromString(@"setDelegate:")]) ((void (*)(id, SEL, id))objc_msgSend)(vc, NSSelectorFromString(@"setDelegate:"), [C26PowerDelegate shared]);
+    gOurPowerDown = YES;
+    BOOL ok = ((BOOL (*)(id, SEL, id, BOOL, id))objc_msgSend)(ws, pres, vc, YES, nil);
+    if (!ok) gOurPowerDown = NO;
+    return ok;
+}
 static void ShowApplePowerOff(void) {
+    // 1.3.1: Apple's own power-off screen, presented the way SpringBoard presents it
+    DismissCC();
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        BOOL ok = NO;
+        @try { ok = PresentPowerDownVC(); } @catch (NSException *ex) { gPowerDebug = [NSString stringWithFormat:@"vc failed: %@", ex.reason]; }
+        gPowerDebug = ok ? @"apple vc" : [gPowerDebug stringByAppendingString:@" | vc no"];
+        if (!ok) ShowApplePowerOffForceReset();
+    });
+}
+static void ShowApplePowerOffForceReset(void) {
     id app = UIApplication.sharedApplication;
     id btn = [app respondsToSelector:NSSelectorFromString(@"lockHardwareButton")] ? ((id (*)(id, SEL))objc_msgSend)(app, NSSelectorFromString(@"lockHardwareButton")) : nil;
     id acts = [btn respondsToSelector:NSSelectorFromString(@"buttonActions")] ? ((id (*)(id, SEL))objc_msgSend)(btn, NSSelectorFromString(@"buttonActions")) : nil;
@@ -3754,12 +3794,9 @@ static void ShowApplePowerOff(void) {
         ShowPowerOff();   // never happens on iOS 14-16; kept so the button always does something
         return;
     }
-    gPowerDebug = @"apple";
-    DismissCC();
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        @try { gOurPowerDown = YES; ((void (*)(id, SEL))objc_msgSend)(acts, show); }
-        @catch (NSException *ex) { gOurPowerDown = NO; gPowerDebug = [NSString stringWithFormat:@"apple failed: %@", ex.reason]; }
-    });
+    gPowerDebug = [gPowerDebug stringByAppendingString:@" | force-reset path"];
+    @try { gOurPowerDown = YES; ((void (*)(id, SEL))objc_msgSend)(acts, show); }
+    @catch (NSException *ex) { gOurPowerDown = NO; gPowerDebug = [NSString stringWithFormat:@"apple failed: %@", ex.reason]; }
 }
 // cancelled: back to the Lock Screen, and Face ID stays off until the passcode is entered
 static void RelockAfterPowerCancel(void) {
@@ -3905,14 +3942,18 @@ static id BeginDismiss(id self, SEL _cmd, BOOL animated, BOOL interactive) { Sta
 static void (*origDismissAnim)(id, SEL, BOOL, id);
 static void DismissAnim(id self, SEL _cmd, BOOL animated, id done) { StartClosing(); origDismissAnim(self, _cmd, animated, done); }
 static id (*origBeginPresent)(id, SEL, BOOL, BOOL);
+static BOOL gPresentedOnce;
 static void DropInModules(UIViewController *ov);
 static id BeginPresent(id self, SEL _cmd, BOOL animated, BOOL interactive) {
     // 1.3.0: already open on screen (a pull-down on the open Control Center, a cancelled close):
     // no drop-in animation again, and edit mode stays as it is
+    // 1.3.1: a pull-down on the open Control Center starts a close that gets cancelled; that also counts
     UIViewController *vc = self;
     UIView *cvv = CollectionView();
-    CGFloat a = 1; for (UIView *q = cvv; q && q != vc.viewIfLoaded; q = q.superview) a *= q.alpha;
-    BOOL alreadyUp = vc.isViewLoaded && vc.view.window && !vc.view.window.hidden && cvv.window && a > 0.9 && !gClosing;
+    CFTimeInterval now = CACurrentMediaTime();
+    BOOL visible = vc.isViewLoaded && vc.view.window && !vc.view.window.hidden && cvv.window;
+    BOOL alreadyUp = visible && gPresentedOnce && (!gClosing || now - gClosingAt < 2.0);
+    gPresentedOnce = YES;
     gClosing = NO;
     if (alreadyUp) return origBeginPresent(self, _cmd, animated, interactive);
     @try { if (gEditing) ExitEdit(NO); } @catch (__unused id e) {}
@@ -4674,6 +4715,41 @@ static CGFloat PageAlphaFor(NSString *k) {
     SetShrink(1);
 }
 @end
+// 1.3.1: the beamed two-note glyph (Apple Music's), drawn ourselves: SF Symbols only has the single note
+static UIImage *BeamedNotes(CGFloat pt) {
+    static NSMutableDictionary *cache; if (!cache) cache = [NSMutableDictionary dictionary];
+    UIImage *hit = cache[@(pt)]; if (hit) return hit;
+    CGFloat S = pt * 1.25;
+    UIGraphicsImageRendererFormat *f = [UIGraphicsImageRendererFormat preferredFormat];
+    UIImage *img = [[[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(S, S) format:f] imageWithActions:^(__unused UIGraphicsImageRendererContext *ctx) {
+        [UIColor.blackColor setFill];
+        CGFloat u = S / 24.0;
+        // beam (slanted, thick)
+        UIBezierPath *beam = [UIBezierPath bezierPath];
+        [beam moveToPoint:CGPointMake(7.6 * u, 4.6 * u)]; [beam addLineToPoint:CGPointMake(19.6 * u, 2.2 * u)];
+        [beam addLineToPoint:CGPointMake(19.6 * u, 6.0 * u)]; [beam addLineToPoint:CGPointMake(7.6 * u, 8.4 * u)]; [beam closePath];
+        [beam fill];
+        // stems
+        [[UIBezierPath bezierPathWithRoundedRect:CGRectMake(7.6 * u, 4.6 * u, 2.2 * u, 13.6 * u) cornerRadius:0.6 * u] fill];
+        [[UIBezierPath bezierPathWithRoundedRect:CGRectMake(17.4 * u, 2.2 * u, 2.2 * u, 13.6 * u) cornerRadius:0.6 * u] fill];
+        // heads
+        for (NSValue *c in @[[NSValue valueWithCGPoint:CGPointMake(6.0 * u, 18.4 * u)], [NSValue valueWithCGPoint:CGPointMake(15.8 * u, 16.0 * u)]]) {
+            CGPoint p = c.CGPointValue;
+            UIBezierPath *h = [UIBezierPath bezierPathWithOvalInRect:CGRectMake(p.x - 3.9 * u, p.y - 3.1 * u, 7.8 * u, 6.2 * u)];
+            [h applyTransform:CGAffineTransformMakeTranslation(-p.x, -p.y)];
+            [h applyTransform:CGAffineTransformMakeRotation(-0.32)];
+            [h applyTransform:CGAffineTransformMakeTranslation(p.x, p.y)];
+            [h fill];
+        }
+    }];
+    img = [img imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
+    cache[@(pt)] = img;
+    return img;
+}
+static UIImage *PageIconImage(NSString *sym, CGFloat pt) {
+    if ([sym isEqualToString:@"music.note"]) return BeamedNotes(pt);
+    return [UIImage systemImageNamed:sym withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:pt weight:UIImageSymbolWeightSemibold]];
+}
 static NSString *PageSymbol(int p) {
     if (p == 0) return @"heart.fill";
     NSDictionary *mm = ModuleMap();
@@ -4720,7 +4796,7 @@ static void PlaceDots(void) {
         for (int p = 0; p < n; p++) {
             UIButton *b = [UIButton buttonWithType:UIButtonTypeCustom];
             b.tag = 100 + p;
-            [b setImage:[UIImage systemImageNamed:PageSymbol(p) withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:16 weight:UIImageSymbolWeightSemibold]] forState:UIControlStateNormal];
+            [b setImage:PageIconImage(PageSymbol(p), 16) forState:UIControlStateNormal];
             b.frame = CGRectMake(0, p * 54, 36, 44);
             b.userInteractionEnabled = NO;   // tapping an icon is off; hold and slide along them instead
             [dots addSubview:b];
