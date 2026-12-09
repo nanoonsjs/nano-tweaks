@@ -1110,7 +1110,7 @@ static void StyleExpanded(UIView *module) {
         if (grid) {
             CGRect gr = [grid convertRect:grid.bounds toView:module];
             HideMusic(grid);
-            if (!ph) {
+            if (NO) {   // 1.4.0: no placeholder artwork
                 ph = [[UIView alloc] initWithFrame:CGRectZero]; ph.tag = 26; ph.userInteractionEnabled = NO;
                 UIView *art = [UIView new]; art.tag = 1;
                 art.backgroundColor = [UIColor colorWithWhite:1 alpha:0.12];
@@ -1126,13 +1126,15 @@ static void StyleExpanded(UIView *module) {
             }
             CGFloat side = MIN(gr.size.height - 44, gr.size.width * 0.62);
             side = MAX(80, side);
-            SetFrame(ph, gr);
+            if (ph) { [ph removeFromSuperview]; ph = nil; }
+            if (NO) {
             UIView *art = [ph viewWithTag:1];
             SetFrame(art, CGRectMake(round((gr.size.width - side) / 2), round((gr.size.height - side - 36) / 2), side, side));
             art.layer.cornerRadius = side * 0.12;
             SetFrame([art viewWithTag:2], art.bounds);
             SetFrame([ph viewWithTag:3], CGRectMake(0, CGRectGetMaxY(art.frame) + 10, gr.size.width, 26));
-            ph.hidden = NO;
+            }
+            (void)gr;
             // Apple's own "Not Playing" title (it lands on top of the progress bar in this layout)
             if (notPlaying) for (UIView *v in all) if ([v isKindOfClass:[UILabel class]] && ![v isDescendantOfView:o] && [((UILabel *)v).text isEqualToString:@"Not Playing"]) HideMusic(v);
         } else if (ph) ph.hidden = YES;
@@ -2633,6 +2635,7 @@ static BOOL IsCopy(NSString *k) { return [k isKindOfClass:[NSString class]] && [
 static NSArray *SavedCopies(void) { NSArray *a = [LayoutDefaults() arrayForKey:@"copies"]; return [a isKindOfClass:[NSArray class]] ? a : @[]; }
 static C26Size CopyDefaultSize(NSString *k) { C26Size s = {4, [k containsString:@"connectivity"] ? 4 : 2}; return s; }
 static __weak UIView *gCopyRoot;
+static BOOL AnyModuleOpen(void);
 static NSMutableDictionary *gCopyViews;     // copy id -> our view
 static BOOL gNeedRelayout;
 static NSDictionary *ModuleMap(void) {
@@ -4052,7 +4055,7 @@ static void HideOurModules(BOOL hide) {
     [CATransaction begin]; [CATransaction setDisableActions:YES];
     @try {
         NSMutableArray *vs = [NSMutableArray array];
-        if (gCopyRoot) [vs addObject:gCopyRoot];
+        if (gCopyRoot && (hide || !AnyModuleOpen())) [vs addObject:gCopyRoot];   // 1.4.0: copies stay hidden while a control is opened
         for (UIView *m in ModuleMap().allValues) { UIView *bv = [m viewWithTag:BIG_TAG]; if (bv) [vs addObject:bv]; }
         for (UIView *v in vs) {
             if (hide) { [v.layer removeAllAnimations]; v.alpha = 0; }
@@ -4246,6 +4249,7 @@ static void SeekTo(double t) {
 @property (nonatomic, strong) UIImageView *volLo, *volHi;
 @property (nonatomic, strong) AVRoutePickerView *route;
 @property (nonatomic, strong) UIView *airCap;
+@property (nonatomic) BOOL idle;   // 1.4.0: nothing playing: no fake artwork / "Not Playing", just the controls
 @property (nonatomic) int mode;   // 2: strip, 4: player, 6+: big artwork
 @end
 @implementation C26BigPlayer
@@ -4294,9 +4298,10 @@ static void SeekTo(double t) {
     // AirPlay: a capsule with Apple's route picker on top of it
     _airCap = [UIView new]; _airCap.userInteractionEnabled = NO;
     _airCap.backgroundColor = [UIColor colorWithWhite:1 alpha:0.14];
-    UIImageView *ai = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"airplayaudio" withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:15 weight:UIImageSymbolWeightSemibold]]];
+    UIImageView *ai = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"airplayaudio" withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:13 weight:UIImageSymbolWeightSemibold]]];
+    ai.contentMode = UIViewContentModeScaleAspectFit;
     ai.tintColor = [UIColor colorWithWhite:1 alpha:0.85]; ai.tag = 1;
-    UILabel *al = [UILabel new]; al.text = @"AirPlay"; al.tag = 2; al.textColor = [UIColor colorWithWhite:1 alpha:0.85]; al.font = [UIFont systemFontOfSize:16 weight:UIFontWeightMedium];
+    UILabel *al = [UILabel new]; al.text = @"AirPlay"; al.tag = 2; al.textColor = [UIColor colorWithWhite:1 alpha:0.85]; al.font = [UIFont systemFontOfSize:14 weight:UIFontWeightMedium];
     [_airCap addSubview:ai]; [_airCap addSubview:al];
     [self addSubview:_airCap];
     _route = [[AVRoutePickerView alloc] initWithFrame:CGRectZero];
@@ -4341,12 +4346,16 @@ static void SeekTo(double t) {
     _route.backgroundColor = UIColor.clearColor;
     CGFloat pad = MIN(28, S.width * 0.075), W = S.width - pad * 2;
     BOOL big = _mode >= 6;
+    BOOL idle = _idle;
+    _art.hidden = _title.hidden = _artist.hidden = _progress.hidden = _elapsed.hidden = _remain.hidden = idle;
     // what sits under the artwork
     CGFloat restH = 56 + 50 + 74 + 50 + 46;
     CGFloat a = big ? MIN(W, S.height - pad * 2 - restH - 12) : 64;
     CGFloat contentH = (big ? a + 22 : a + 18) + restH;
+    if (idle) contentH = 74 + 50 + 46;   // just playback, volume and AirPlay, centered
     CGFloat y = MAX(pad, (S.height - contentH) / 2);
-    if (big) {
+    if (idle) { y -= 106; }
+    else if (big) {
         _art.frame = CGRectMake((S.width - a) / 2, y, a, a); _art.layer.cornerRadius = 16;
         y += a + 22;
         _title.frame = CGRectMake(pad, y, W, 22); _artist.frame = CGRectMake(pad, y + 24, W, 21);
@@ -4355,30 +4364,38 @@ static void SeekTo(double t) {
         _title.frame = CGRectMake(pad + a + 14, y + a / 2 - 22, W - a - 14, 22); _artist.frame = CGRectMake(pad + a + 14, y + a / 2 + 2, W - a - 14, 21);
         y += a + 18 - 56;
     }
-    y += 56;
+    if (!idle) y += 56;
     _progress.frame = CGRectMake(pad, y, W, 16);
     _elapsed.frame = CGRectMake(pad, y + 20, 70, 16); _remain.frame = CGRectMake(S.width - pad - 70, y + 20, 70, 16);
     y += 50;
     CGFloat cy = y + 37;
-    _play.frame = CGRectMake((S.width - 70) / 2, cy - 35, 70, 70);
-    _star.frame = CGRectMake(pad - 6, cy - 22, 44, 44);
-    CGFloat room = S.width / 2 - 35 - (CGRectGetMaxX(_star.frame) + 2);   // space between the star and play
-    CGFloat bw = MIN(58, MAX(40, room - 8)), sp = MIN(26, MAX(2, room - bw));
-    _prev.frame = CGRectMake(S.width / 2 - 35 - sp - bw, cy - bw / 2, bw, bw);
-    _next.frame = CGRectMake(S.width / 2 + 35 + sp, cy - bw / 2, bw, bw);
+    // 1.4.0: iOS 26 spacing: centers ~18% of the width apart, star one more step left
+    CGFloat cx = S.width / 2, g = MAX(48, MIN(S.width * 0.18, (cx - pad - 22) / 2)), bw = 54;
+    _play.frame = CGRectMake(cx - 35, cy - 35, 70, 70);
+    _prev.frame = CGRectMake(cx - g - bw / 2, cy - bw / 2, bw, bw);
+    _next.frame = CGRectMake(cx + g - bw / 2, cy - bw / 2, bw, bw);
+    _star.frame = CGRectMake(MAX(pad - 10, cx - 2 * g - 22), cy - 22, 44, 44);
     y += 74;
     CGFloat vy = y + 25;
     _volLo.frame = CGRectMake(pad, vy - 8, 15, 16); _volHi.frame = CGRectMake(S.width - pad - 24, vy - 8, 24, 16);
     _volume.frame = CGRectMake(pad + 28, vy - 8, W - 62, 16);
     y += 50;
-    CGFloat cw = 132, ch = 42;
-    _airCap.frame = CGRectMake((S.width - cw) / 2, y, cw, ch); _airCap.layer.cornerRadius = ch / 2;
-    [_airCap viewWithTag:1].frame = CGRectMake(20, (ch - 20) / 2, 22, 20);
-    [_airCap viewWithTag:2].frame = CGRectMake(48, 0, cw - 56, ch);
+    // 1.4.0: a smaller pill sized to its label (iOS 26)
+    UILabel *al = (UILabel *)[_airCap viewWithTag:2];
+    CGFloat tw = ceil([al.text ?: @"" sizeWithAttributes:@{NSFontAttributeName: al.font}].width);
+    CGFloat ch = 36, cw = MIN(W, 16 + 17 + 7 + tw + 18);
+    _airCap.frame = CGRectMake((S.width - cw) / 2, y + 2, cw, ch); _airCap.layer.cornerRadius = ch / 2;
+    [_airCap viewWithTag:1].frame = CGRectMake(16, (ch - 16) / 2, 17, 16);
+    al.frame = CGRectMake(16 + 17 + 7, 0, tw + 2, ch);
     _route.frame = _airCap.frame; _route.alpha = 0.02;
 }
 - (void)refresh {
     FetchNowPlaying();
+    BOOL idle = gNPTitle.length == 0;
+    if (idle != _idle) {
+        _idle = idle;
+        [UIView animateWithDuration:0.45 delay:0 usingSpringWithDamping:0.85 initialSpringVelocity:0 options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction animations:^{ [self setNeedsLayout]; [self layoutIfNeeded]; } completion:nil];
+    }
     if (_art.image != gArtwork) [UIView transitionWithView:_art duration:0.3 options:UIViewAnimationOptionTransitionCrossDissolve animations:^{ self.art.image = gArtwork; } completion:nil];
     NSString *t = gNPTitle ?: @"Not Playing", *a = gNPArtist ?: @"";
     if (![_title.text isEqualToString:t]) _title.text = t;
@@ -4894,6 +4911,16 @@ static void ApplyPageVisibility(void) {
     if (native) for (UIView *v = CollectionView(); v && v != sv; v = v.superview) if (v.clipsToBounds) v.clipsToBounds = NO;   // pages slide in from off screen
     BOOL anyExp = AnyModuleOpen();
     NSDictionary *mm = ModuleMap();
+    // 1.4.0: our copied players live outside Control Center's grid, so iOS doesn't fade them when it opens a control
+    // (that's how the music player showed up under the opened brightness slider): fade them ourselves
+    if (gCopyRoot && !gClosing) {
+        CGFloat ca = anyExp ? 0 : 1;
+        if (fabs(gCopyRoot.alpha - ca) > 0.01 && ![gCopyRoot.layer animationForKey:@"opacity"]) {
+            UIView *cr = gCopyRoot;
+            [UIView animateWithDuration:anyExp ? 0.18 : 0.3 delay:0 options:UIViewAnimationOptionBeginFromCurrentState animations:^{ cr.alpha = ca; } completion:nil];
+        }
+        gCopyRoot.userInteractionEnabled = !anyExp;
+    }
     CGFloat *po = offs;
     if (!native || anyExp || !gRowInit) { for (int r = 0; r < 8; r++) { gRowF[r] = nf; gRowV[r] = 0; } gRowInit = native && !anyExp; }
     CGFloat (^shiftRow)(int, int) = ^CGFloat(int q, int row) {
