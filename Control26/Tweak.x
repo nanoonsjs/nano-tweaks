@@ -2660,8 +2660,19 @@ static BOOL LayoutRectFor(NSString *ident, C26Rect *out) {
 }
 typedef struct { CGFloat xs[4]; CGFloat ys[48]; CGFloat pitch, edge; int rows; BOOL ok; } C26Grid;
 // a module's frame in another view's space, the same way the handles are placed (center + bounds)
+static const void *kBasePos = &kBasePos, *kLastPos = &kLastPos;
+// 1.3.9: where Control Center itself put a control (before our page shift moved it)
+static CGPoint RealCenter(UIView *m) {
+    NSValue *lastV = objc_getAssociatedObject(m, kLastPos), *baseV = objc_getAssociatedObject(m, kBasePos);
+    if (lastV && baseV && CGPointEqualToPoint(m.layer.position, lastV.CGPointValue)) {
+        CGPoint b = baseV.CGPointValue;   // layer position == center for views (anchor 0.5)
+        return CGPointMake(m.center.x + (b.x - lastV.CGPointValue.x), m.center.y + (b.y - lastV.CGPointValue.y));
+    }
+    return m.center;
+}
 static CGRect ModFrameIn(UIView *m, UIView *to) {
-    CGRect r = CGRectMake(m.center.x - m.bounds.size.width / 2, m.center.y - m.bounds.size.height / 2, m.bounds.size.width, m.bounds.size.height);
+    CGPoint c = RealCenter(m);
+    CGRect r = CGRectMake(c.x - m.bounds.size.width / 2, c.y - m.bounds.size.height / 2, m.bounds.size.width, m.bounds.size.height);
     return [m.superview convertRect:r toView:to];
 }
 // the grid, read off where the modules really are: each column's x and each row's y
@@ -4674,7 +4685,6 @@ static void SetLayerT(CALayer *l, double s, CGFloat dy) {
     if (!CATransform3DEqualToTransform(l.sublayerTransform, t)) l.sublayerTransform = t;
 }
 static CGFloat LayerDY(__unused CALayer *l) { return 0; }   // 1.3.6: page shift moved to the position (MovePage)
-static const void *kBasePos = &kBasePos, *kLastPos = &kLastPos;
 // shift a control by dy from where Control Center put it (round controls clip their content, so the whole view moves)
 static void MovePage(UIView *v, CGFloat dy) {
     CALayer *l = v.layer;
