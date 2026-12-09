@@ -10,6 +10,7 @@ include $(THEOS)/makefiles/common.mk
 TWEAK_NAME = Control26
 Control26_FILES = Tweak.x
 Control26_FRAMEWORKS = UIKit QuartzCore AVKit AVFoundation
-Control26_CFLAGS = -fobjc-arc -Wno-deprecated-declarations -Wno-error
+C26_VER := $(shell grep '^Version:' control | cut -d' ' -f2)
+Control26_CFLAGS = -fobjc-arc -Wno-deprecated-declarations -Wno-error -DC26_VERSION=\"$(C26_VER)\"
 
 include $(THEOS_MAKE_PATH)/tweak.mk

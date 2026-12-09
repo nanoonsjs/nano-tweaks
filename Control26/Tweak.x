@@ -119,6 +119,9 @@
 //    (kept hidden by setAlpha hooks) and a transform during the bounce.
 //  - Everything runs from a timer that exists only while Control Center is
 //    on screen, wrapped in @try.
+#ifndef C26_VERSION
+#define C26_VERSION "?"
+#endif
 #import <UIKit/UIKit.h>
 #import <UIKit/UIGestureRecognizerSubclass.h>
 #import <QuartzCore/QuartzCore.h>
@@ -2449,7 +2452,7 @@ static void UpdateDebug(UIWindow *w) {
         l.clipsToBounds = YES;
         [w addSubview:l];
     }
-    NSString *text = [NSString stringWithFormat:@" Control26 1.2 debug\n music: %@\n cmds: %@\n conn: %@\n sliders: %@\n edit: %@ cc=%@", gMusicDebug, gCmdDebug, gConnDebug, gSliderDebug, [gEditDebug stringByAppendingFormat:@" | power: %@", gPowerDebug], gCCVC ? NSStringFromClass([gCCVC class]) : @"-"];
+    NSString *text = [NSString stringWithFormat:@" Control26 %@ debug\n music: %@\n cmds: %@\n conn: %@\n sliders: %@\n edit: %@ cc=%@", @C26_VERSION, gMusicDebug, gCmdDebug, gConnDebug, gSliderDebug, [gEditDebug stringByAppendingFormat:@" | power: %@", gPowerDebug], gCCVC ? NSStringFromClass([gCCVC class]) : @"-"];
     if (![l.text isEqualToString:text]) l.text = text;
     CGFloat width = w.bounds.size.width - 24;
     CGSize s = [l sizeThatFits:CGSizeMake(width, CGFLOAT_MAX)];
