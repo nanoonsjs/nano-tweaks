@@ -3680,6 +3680,7 @@ static void ShowAddSheet(void) {
     NSMutableArray *items = [NSMutableArray array];
     for (NSString *ident in loadable) {
         if ([have containsObject:ident]) continue;
+        if ([ident containsString:@"TelephonyUtilities"]) continue;   // 1.3.10: iOS's in-call module, not a real control
         id meta = [repo respondsToSelector:@selector(moduleMetadataForModuleIdentifier:)] ? ((id (*)(id, SEL, id))objc_msgSend)(repo, @selector(moduleMetadataForModuleIdentifier:), ident) : nil;
         NSURL *u = KV(meta, @"moduleBundleURL");
         NSBundle *b = [u isKindOfClass:[NSURL class]] ? [NSBundle bundleWithURL:u] : nil;
@@ -4676,6 +4677,11 @@ static int CurrentPage(void) {
 // not just the end) and shrinking the controls while you scrub the page icons.
 static double gShrink = 1, gShrinkV, gShrinkT = 1;
 static double gScrY, gScrV, gScrT;
+// 1.3.10: each row of a page follows the scroll on its own spring, the leading rows a bit ahead,
+// so a page stretches a touch as it flies in and settles (the iOS 26 jelly)
+static double gRowF[8], gRowV[8];
+static BOOL gRowInit, gRowsOn;
+static int gRowDir = 1;
 static const void *kPageDY = &kPageDY;
 // 1.3.3: a control's sublayer transform = its page shift (pages a full screen apart, like iOS 26) + the scrub shrink
 static void SetLayerT(CALayer *l, double s, CGFloat dy) {
@@ -4706,6 +4712,19 @@ static void ApplyShrink(double s) {
     for (UIView *x in e.subviews) if (x.tag == 4) x.layer.sublayerTransform = t;   // the glow follows its control
     [CATransaction commit];
 }
+// where the scroll is, in pages (2.5 = halfway between the 3rd and 4th page); past the ends it keeps going in screens
+static double PageFloatNow(void) {
+    UIScrollView *sv = CCScroll();
+    int n = MIN(PageCount(), 8);
+    if (!sv || n < 1) return 0;
+    CGFloat H = MAX(1, sv.bounds.size.height), off = sv.contentOffset.y, o[8];
+    for (int p = 0; p < n; p++) o[p] = PageOffset(p);
+    int last = n - 1;
+    if (off <= o[0]) return (off - o[0]) / H;
+    if (off >= o[last]) return last + (off - o[last]) / H;
+    for (int p = 0; p < last; p++) if (off <= o[p + 1]) { CGFloat d = o[p + 1] - o[p]; return p + (d > 1 ? (off - o[p]) / d : 0); }
+    return last;
+}
 @interface C26Springs : NSObject
 + (instancetype)shared;
 - (void)kick;
@@ -4735,7 +4754,7 @@ static void ApplyShrink(double s) {
             UIScrollView *sv = CCScroll();
             if (!sv || sv.tracking || gClosing) gScrOn = NO;
             else {
-                double k = 260, c = 2 * sqrt(k) * 0.6;   // 1.3.7: bouncier landing, like iOS 26
+                double k = 125, c = 2 * sqrt(k) * 0.78;   // 1.3.10: fitted to iOS 26's page snap (fast throw, ~35pt overshoot, soft settle)
                 gScrV += (k * (gScrT - gScrY) - c * gScrV) * dt;
                 gScrY += gScrV * dt;
                 if (fabs(gScrT - gScrY) < 0.3 && fabs(gScrV) < 4) { gScrY = gScrT; gScrOn = NO; }
@@ -4743,6 +4762,20 @@ static void ApplyShrink(double s) {
                 sv.contentOffset = CGPointMake(sv.contentOffset.x, gScrY);
                 if (!gScrOn && gEditing) UpdateEditUI(NO);
             }
+        }
+        if (gRowsOn && gRowInit) {
+            double nf = PageFloatNow();
+            if (gScrV > 1) gRowDir = 1; else if (gScrV < -1) gRowDir = -1;
+            BOOL moving = NO;
+            for (int r = 0; r < 8; r++) {
+                int li = gRowDir > 0 ? r : 7 - r;
+                double k = 900 - li * 75, c = 2 * sqrt(k) * 0.82;
+                gRowV[r] += (k * (nf - gRowF[r]) - c * gRowV[r]) * dt;
+                gRowF[r] += gRowV[r] * dt;
+                if (fabs(nf - gRowF[r]) < 0.0004 && fabs(gRowV[r]) < 0.004) { gRowF[r] = nf; gRowV[r] = 0; } else moving = YES;
+            }
+            if (moving || gScrOn) busy = YES; else gRowsOn = NO;
+            ApplyPageVisibility();
         }
     } @catch (__unused id e) { busy = NO; }
     if (!busy) { [_dl invalidate]; _dl = nil; }
@@ -4755,6 +4788,15 @@ static void ScrollToPageV(int p, double vel, BOOL useVel) {
     CGFloat y = PageOffset(MAX(0, MIN(PageCount() - 1, p)));
     if (!gScrOn || useVel) { [sv setContentOffset:sv.contentOffset animated:NO]; gScrY = sv.contentOffset.y; gScrV = useVel ? vel : 0; }
     gScrT = y; gScrOn = YES;
+    // iOS 26 throws the page: at least ~0.75 x the spring's own speed for the distance, at most 1.1 x
+    double dist = gScrT - gScrY, w = sqrt(125.0);
+    if (fabs(dist) > 20) {
+        double s = dist > 0 ? 1 : -1, vmin = 0.75 * w * fabs(dist), vmax = 1.1 * w * fabs(dist);
+        double along = gScrV * s;
+        along = MAX(vmin, MIN(vmax, along));
+        gScrV = along * s;
+    }
+    gRowsOn = YES;
     [[C26Springs shared] kick];
 }
 static void ScrollToPage(int p) { ScrollToPageV(p, 0, NO); }
@@ -4838,15 +4880,22 @@ static void ApplyPageVisibility(void) {
     BOOL anyExp = AnyModuleOpen();
     NSDictionary *mm = ModuleMap();
     CGFloat *po = offs;
-    CGFloat (^shift)(int) = ^CGFloat(int q) {
+    if (!native || anyExp || !gRowInit) { for (int r = 0; r < 8; r++) { gRowF[r] = nf; gRowV[r] = 0; } gRowInit = native && !anyExp; }
+    else if (!gRowsOn) {
+        // the finger moved the page (no spring running): start the row followers
+        BOOL off1 = NO; for (int r = 0; r < 8; r++) if (fabs(gRowF[r] - nf) > 0.0005) off1 = YES;
+        if (off1) { gRowsOn = YES; [[C26Springs shared] kick]; }
+    }
+    CGFloat (^shiftRow)(int, int) = ^CGFloat(int q, int row) {
         if (!native || anyExp) return 0;
         q = MAX(0, MIN(MIN(n, 8) - 1, q));
-        return (q - nf) * H - (po[q] - off);
+        double f = gRowF[MAX(0, MIN(7, row))];
+        return (q - f) * H - (po[q] - off);
     };
     [CATransaction begin]; [CATransaction setDisableActions:YES];
     for (NSString *k in gCopyViews) {
-        C26Rect r; int q = LayoutRectFor(k, &r) ? (int)r.origin.y / PAGE_ROWS : 0;
-        UIView *c = gCopyViews[k]; CGFloat dy = shift(q);
+        C26Rect r; BOOL lr = LayoutRectFor(k, &r); int q = lr ? (int)r.origin.y / PAGE_ROWS : 0;
+        UIView *c = gCopyViews[k]; CGFloat dy = shiftRow(q, lr ? (int)r.origin.y % PAGE_ROWS : 0);
         SetLayerT(c.layer, gShrink, 0); MovePage(c, dy);
         if (native && !gEditing) c.userInteractionEnabled = fabs(q - nf) < 0.5;
     }
@@ -4856,7 +4905,7 @@ static void ApplyPageVisibility(void) {
         UIView *m = mm[k]; C26Rect r;
         int q = LayoutRectFor(k, &r) ? (int)r.origin.y / PAGE_ROWS : 0;
         CGFloat a = on ? MAX(0, MIN(1, 1 - fabs(q - f) * 1.4)) : 1;
-        CGFloat dy = ModuleExpanded(m) ? 0 : shift(q);
+        CGFloat dy = ModuleExpanded(m) ? 0 : shiftRow(q, (int)r.origin.y % PAGE_ROWS);
         if (native) a = fabs(q - nf) < 1.6 ? 1 : 0;
         [CATransaction begin]; [CATransaction setDisableActions:YES]; SetLayerT(m.layer, gShrink, 0); [CATransaction commit];
         if (!gCopyViews || ![gCopyViews.allValues containsObject:m]) MovePage(m, dy);
