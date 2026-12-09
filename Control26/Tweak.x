@@ -4655,10 +4655,11 @@ static void ApplyPageVisibility(void) {
     BOOL anyExp = NO;
     NSDictionary *mm = ModuleMap();
     for (NSString *k in mm) if (ModuleExpanded(mm[k])) anyExp = YES;
+    CGFloat *po = offs;
     CGFloat (^shift)(int) = ^CGFloat(int q) {
         if (!native || anyExp) return 0;
         q = MAX(0, MIN(MIN(n, 8) - 1, q));
-        return (q - nf) * H - (offs[q] - off);
+        return (q - nf) * H - (po[q] - off);
     };
     [CATransaction begin]; [CATransaction setDisableActions:YES];
     for (NSString *k in gCopyViews) {
