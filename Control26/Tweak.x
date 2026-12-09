@@ -1010,7 +1010,9 @@ static C26PassView *BuildExpandedOverlay(UIView *module) {
     return o;
 }
 
+static CFTimeInterval gExpSeenAt;
 static void StyleExpanded(UIView *module) {
+    if (module.window) gExpSeenAt = CACurrentMediaTime();
     SwitchMode(module, @"expanded");
     if (!gEnabled || !gMusic) { UnstyleModule(module); return; }
     FetchNowPlaying();
@@ -1044,7 +1046,7 @@ static void StyleExpanded(UIView *module) {
         }
         // Route buttons by position (their icon becomes a speaker on Bluetooth):
         // a small control right of the forward button, or at the end of the title row.
-        if ([v isKindOfClass:[UIControl class]] && ![v isKindOfClass:[UISlider class]] && v.bounds.size.width < 70 && ![n containsString:@"Slider"]) {
+        if ([v isKindOfClass:[UIControl class]] && ![v isKindOfClass:[UISlider class]] && v.bounds.size.width < 90 && ![n containsString:@"Slider"]) {
             CGRect r = [v convertRect:v.bounds toView:module];
             BOOL rightOfRow = rowY > 0 && fabs(CGRectGetMidY(r) - rowY) < 22 && CGRectGetMinX(r) > rowRight + 4;
             BOOL titleEnd = titleY > 0 && fabs(CGRectGetMidY(r) - titleY) < 26 && CGRectGetMidX(r) > S.width * 0.72;
@@ -1090,6 +1092,50 @@ static void StyleExpanded(UIView *module) {
     if (![objc_getAssociatedObject(star, kLastValue) isEqual:sym]) {
         objc_setAssociatedObject(star, kLastValue, sym, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         [star setImage:[UIImage systemImageNamed:sym withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:24 weight:UIImageSymbolWeightMedium]] forState:UIControlStateNormal];
+    }
+    // 1.3.5: nothing playing -> Apple Music fills the top with a grid of recent albums. Hide it and show a
+    // clean artwork placeholder instead (like iOS 26), and keep Apple's "Not Playing" label out of the way.
+    {
+        UIView *grid = nil;
+        for (UIView *v in all) {
+            if ([v isDescendantOfView:o] || v.hidden) continue;
+            NSString *n = NSStringFromClass([v class]);
+            BOOL sug = [n containsString:@"Suggestion"] || [n containsString:@"Recommend"] || [n containsString:@"Upsell"];
+            if (sug || ([v isKindOfClass:[UICollectionView class]] && v.bounds.size.width > S.width * 0.5 && v.bounds.size.height > 120)) {
+                if (!grid || [grid isDescendantOfView:v]) grid = v;
+            }
+        }
+        BOOL notPlaying = gNPTitle.length == 0;
+        UIView *ph = [o viewWithTag:26];
+        if (grid) {
+            CGRect gr = [grid convertRect:grid.bounds toView:module];
+            HideMusic(grid);
+            if (!ph) {
+                ph = [[UIView alloc] initWithFrame:CGRectZero]; ph.tag = 26; ph.userInteractionEnabled = NO;
+                UIView *art = [UIView new]; art.tag = 1;
+                art.backgroundColor = [UIColor colorWithWhite:1 alpha:0.12];
+                art.layer.cornerCurve = kCACornerCurveContinuous;
+                [ph addSubview:art];
+                UIImageView *note = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"music.note" withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:54 weight:UIImageSymbolWeightRegular]]];
+                note.tag = 2; note.tintColor = [UIColor colorWithWhite:1 alpha:0.45]; note.contentMode = UIViewContentModeCenter;
+                [art addSubview:note];
+                UILabel *l = [UILabel new]; l.tag = 3; l.text = @"Not Playing"; l.textColor = UIColor.whiteColor;
+                l.font = [UIFont systemFontOfSize:20 weight:UIFontWeightSemibold]; l.textAlignment = NSTextAlignmentCenter;
+                [ph addSubview:l];
+                [o insertSubview:ph atIndex:0];
+            }
+            CGFloat side = MIN(gr.size.height - 44, gr.size.width * 0.62);
+            side = MAX(80, side);
+            SetFrame(ph, gr);
+            UIView *art = [ph viewWithTag:1];
+            SetFrame(art, CGRectMake(round((gr.size.width - side) / 2), round((gr.size.height - side - 36) / 2), side, side));
+            art.layer.cornerRadius = side * 0.12;
+            SetFrame([art viewWithTag:2], art.bounds);
+            SetFrame([ph viewWithTag:3], CGRectMake(0, CGRectGetMaxY(art.frame) + 10, gr.size.width, 26));
+            ph.hidden = NO;
+            // Apple's own "Not Playing" title (it lands on top of the progress bar in this layout)
+            if (notPlaying) for (UIView *v in all) if ([v isKindOfClass:[UILabel class]] && ![v isDescendantOfView:o] && [((UILabel *)v).text isEqualToString:@"Not Playing"]) HideMusic(v);
+        } else if (ph) ph.hidden = YES;
     }
     gMusicDebug = [NSString stringWithFormat:@"expanded %.0fx%.0f volume=%@ transport=%lu liked=%@",
                    S.width, S.height, volume ? NSStringFromClass([volume class]) : @"none", (unsigned long)tr.count, gNPLiked ?: @"?"];
@@ -3307,13 +3353,14 @@ static UIView *EditRoot(BOOL make) {
     return e;
 }
 static UIView *HandleView(void) {
-    UIView *h = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 34, 34)];
+    // 1.3.5: bigger handle, easier to grab
+    UIView *h = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 44, 44)];
     CAShapeLayer *arc = [CAShapeLayer layer];
     UIBezierPath *p = [UIBezierPath bezierPath];
-    [p moveToPoint:CGPointMake(8, 27)];
-    [p addQuadCurveToPoint:CGPointMake(27, 8) controlPoint:CGPointMake(27, 27)];
+    [p moveToPoint:CGPointMake(8, 36)];
+    [p addQuadCurveToPoint:CGPointMake(36, 8) controlPoint:CGPointMake(36, 36)];
     arc.path = p.CGPath; arc.fillColor = UIColor.clearColor.CGColor;
-    arc.strokeColor = UIColor.whiteColor.CGColor; arc.lineWidth = 4.5; arc.lineCap = kCALineCapRound;
+    arc.strokeColor = UIColor.whiteColor.CGColor; arc.lineWidth = 6.5; arc.lineCap = kCALineCapRound;
     arc.shadowColor = UIColor.blackColor.CGColor; arc.shadowOpacity = 0.35; arc.shadowRadius = 3; arc.shadowOffset = CGSizeZero;
     [h.layer addSublayer:arc];
     UIPanGestureRecognizer *pan = [[UIPanGestureRecognizer alloc] initWithTarget:[C26EditCtl shared] action:@selector(resize:)];
@@ -3427,13 +3474,17 @@ static void GlowFor(UIView *e, NSString *ident, CGRect f, CGFloat radius) {
         halo.shadowColor = UIColor.whiteColor.CGColor; halo.shadowOffset = CGSizeZero; halo.shadowRadius = 9; halo.shadowOpacity = 0.45;
         ring = [CAShapeLayer layer]; ring.name = @"ring";
         ring.fillColor = UIColor.clearColor.CGColor; ring.strokeColor = UIColor.clearColor.CGColor; ring.lineWidth = 0;
+        // 1.3.5: controls look a little brighter while editing
+        CAShapeLayer *lift = [CAShapeLayer layer]; lift.name = @"lift";
+        lift.fillColor = [UIColor colorWithWhite:1 alpha:0.1].CGColor; lift.strokeColor = UIColor.clearColor.CGColor;
+        [gw.layer addSublayer:lift];
         [gw.layer addSublayer:halo]; [gw.layer addSublayer:ring];
         CABasicAnimation *b = [CABasicAnimation animationWithKeyPath:@"opacity"];
-        b.fromValue = @0.2; b.toValue = @0.85; b.duration = 1.6; b.autoreverses = YES; b.repeatCount = HUGE_VALF;
+        b.fromValue = @0.2; b.toValue = @0.85; b.duration = 1.1; b.autoreverses = YES; b.repeatCount = HUGE_VALF;
         b.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
         [halo addAnimation:b forKey:@"breathe"];
         CABasicAnimation *r = [CABasicAnimation animationWithKeyPath:@"opacity"];
-        r.fromValue = @0.55; r.toValue = @1; r.duration = 1.5; r.autoreverses = YES; r.repeatCount = HUGE_VALF;
+        r.fromValue = @0.55; r.toValue = @1; r.duration = 1.0; r.autoreverses = YES; r.repeatCount = HUGE_VALF;
         r.timingFunction = b.timingFunction;
         [ring addAnimation:r forKey:@"breathe"];
         gw.alpha = 0;
@@ -3441,7 +3492,8 @@ static void GlowFor(UIView *e, NSString *ident, CGRect f, CGFloat radius) {
         CGFloat pa = PageAlphaFor(ident);
         [UIView animateWithDuration:0.4 animations:^{ gw.alpha = pa; }];
     }
-    for (CALayer *l in gw.layer.sublayers) { if ([l.name isEqualToString:@"ring"]) ring = (CAShapeLayer *)l; else if ([l.name isEqualToString:@"halo"]) halo = (CAShapeLayer *)l; }
+    CAShapeLayer *lift = nil;
+    for (CALayer *l in gw.layer.sublayers) { if ([l.name isEqualToString:@"ring"]) ring = (CAShapeLayer *)l; else if ([l.name isEqualToString:@"halo"]) halo = (CAShapeLayer *)l; else if ([l.name isEqualToString:@"lift"]) lift = (CAShapeLayer *)l; }
     if (!CGRectEqualToRect(gw.frame, gf) || ![objc_getAssociatedObject(gw, kGridSize) isEqual:@(radius)]) {
         objc_setAssociatedObject(gw, kGridSize, @(radius), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         gw.frame = gf;
@@ -3449,6 +3501,7 @@ static void GlowFor(UIView *e, NSString *ident, CGRect f, CGFloat radius) {
         [CATransaction begin]; [CATransaction setDisableActions:YES];
         ring.frame = gw.bounds; halo.frame = gw.bounds;
         ring.path = path; halo.path = path;
+        lift.frame = gw.bounds; lift.path = [UIBezierPath bezierPathWithRoundedRect:CGRectInset(gw.bounds, 3, 3) cornerRadius:radius].CGPath;
         [CATransaction commit];
     }
 }
@@ -3828,6 +3881,28 @@ static BOOL UnlockUI(id self, SEL _cmd, int src, id opts) {
         if ([self respondsToSelector:bio]) ((void (*)(id, SEL, BOOL, id))objc_msgSend)(self, bio, NO, @"com.nano.control26.poweroff");
     }
     return r;
+}
+// 1.3.5: know for sure when a control is opened up (brightness, volume, music, ...)
+static NSHashTable *gOpenMods;
+static void (*origWillOpen)(id, SEL, id, id);
+static void (*origWillClose)(id, SEL, id, id);
+static void (*origDidClose)(id, SEL, id, id);
+static void C26WillOpen(id self, SEL _cmd, id c, id m) {
+    if (!gOpenMods) gOpenMods = [NSHashTable weakObjectsHashTable];
+    if (c) [gOpenMods addObject:c];
+    if (origWillOpen) origWillOpen(self, _cmd, c, m);
+}
+static void C26WillClose(id self, SEL _cmd, id c, id m) { if (c) [gOpenMods removeObject:c]; if (origWillClose) origWillClose(self, _cmd, c, m); }
+static void C26DidClose(id self, SEL _cmd, id c, id m) { if (c) [gOpenMods removeObject:c]; if (origDidClose) origDidClose(self, _cmd, c, m); }
+static void InstallOpenHooks(void) {
+    static BOOL done; if (done) return;
+    Class C = NSClassFromString(@"CCUIModuleCollectionViewController");
+    if (!C) return;
+    done = YES;
+    #define OH(sel, fn, orig) if (class_getInstanceMethod(C, NSSelectorFromString(sel))) MSHookMessageEx(C, NSSelectorFromString(sel), (IMP)fn, (IMP *)&orig)
+    OH(@"contentModuleContainerViewController:willOpenExpandedModule:", C26WillOpen, origWillOpen);
+    OH(@"contentModuleContainerViewController:willCloseExpandedModule:", C26WillClose, origWillClose);
+    OH(@"contentModuleContainerViewController:didCloseExpandedModule:", C26DidClose, origDidClose);
 }
 static void InstallPowerHooks(void) {
     static BOOL done; if (done) return; done = YES;
@@ -4553,7 +4628,7 @@ static void ApplyShrink(double s) {
             UIScrollView *sv = CCScroll();
             if (!sv || sv.tracking || gClosing) gScrOn = NO;
             else {
-                double k = 300, c = 2 * sqrt(k) * 0.9;   // 1.3.3: quicker, like iOS 26's page snap
+                double k = 300, c = 2 * sqrt(k) * 0.74;   // 1.3.5: quick snap with a small bounce, like iOS 26
                 gScrV += (k * (gScrT - gScrY) - c * gScrV) * dt;
                 gScrY += gScrV * dt;
                 if (fabs(gScrT - gScrY) < 0.4 && fabs(gScrV) < 6) { gScrY = gScrT; gScrOn = NO; }
@@ -4808,6 +4883,13 @@ static NSString *PageSymbol(int p) {
 }
 // 1.3.4: is any control opened up (brightness, volume, music, connectivity, ...)?
 static BOOL AnyModuleOpen(void) {
+    InstallOpenHooks();
+    if (gClosing) { [gOpenMods removeAllObjects]; return NO; }
+    for (id c in gOpenMods) {
+        id x = nil; @try { x = [c valueForKey:@"expanded"]; } @catch (__unused id e) {}
+        if (![x respondsToSelector:@selector(boolValue)] || [x boolValue]) return YES;
+    }
+    if (CACurrentMediaTime() - gExpSeenAt < 0.4) return YES;
     UIView *root = gCCVC.viewIfLoaded;
     NSDictionary *mm = ModuleMap();
     for (NSString *k in mm) {
