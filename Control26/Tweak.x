@@ -129,6 +129,7 @@
 #import <dlfcn.h>
 #import <AVKit/AVKit.h>
 #import <AVFoundation/AVFoundation.h>
+#import <MediaPlayer/MediaPlayer.h>
 #import <objc/message.h>
 #import <substrate.h>
 #import <mach-o/dyld.h>
@@ -4253,8 +4254,26 @@ static BOOL PagesMoving(void) {
     UIScrollView *s = KV(gCCVC, @"overlayScrollView");
     return gScrOn || ([s isKindOfClass:[UIScrollView class]] && (s.tracking || s.dragging || s.decelerating));
 }
+// 1.4.8: the side page icons light up right away (every frame, the page you're going to), not after the page stops
+static double PageFloatNow(void);
+static CGFloat PageOffset(int p);
+static int PageCount(void);
+static double gScrT;
+static void UpdateDotTint(void) {
+    UIView *dots = [gCCVC.viewIfLoaded viewWithTag:0x43323652];
+    if (!dots || dots.alpha < 0.01) return;
+    int n = PageCount(), cur = 0;
+    if (gScrOn) { CGFloat bd = CGFLOAT_MAX; for (int p = 0; p < n; p++) { CGFloat d = fabs(PageOffset(p) - gScrT); if (d < bd) { bd = d; cur = p; } } }
+    else cur = (int)lround(PageFloatNow());
+    for (UIView *b in dots.subviews) if (b.tag >= 100 && b.tag < 110) {
+        CGFloat a = (b.tag - 100 == cur) ? 1 : 0.42;
+        UIColor *c = [UIColor colorWithWhite:1 alpha:a];
+        if (![b.tintColor isEqual:c]) b.tintColor = c;
+    }
+}
 static void OVScroll(id self, SEL _cmd, id sv) {
     origOVScroll(self, _cmd, sv);
+    @try { UpdateDotTint(); } @catch (__unused id e) {}
     static CFTimeInterval lastHeavy;
     CFTimeInterval now = CACurrentMediaTime();
     BOOL heavy = !PagesMoving() && now - lastHeavy > 0.25;
@@ -4465,6 +4484,53 @@ static void SeekTo(double t) {
 @end
 
 // The big player (4x2 up to a whole page), drawn like iOS 26
+// 1.4.8: "nothing playing" suggestions for the big music page player, like iOS 26: the albums you played
+// most recently from your library (real ones, newest first; nothing shown when there are none)
+static NSArray *gSuggest;            // @{@"title", @"sub", @"img", @"col"}
+static CFTimeInterval gSuggestAt;
+static BOOL gSuggestLoading;
+static void LoadSuggestions(void) {
+    if (gSuggestLoading || (gSuggestAt > 0 && CACurrentMediaTime() - gSuggestAt < 120)) return;
+    gSuggestLoading = YES;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        NSMutableArray *out = [NSMutableArray array];
+        @try {
+            if ([MPMediaLibrary authorizationStatus] == MPMediaLibraryAuthorizationStatusAuthorized) {
+                NSMutableArray *rows = [NSMutableArray array];
+                for (MPMediaItemCollection *c in [MPMediaQuery albumsQuery].collections) {
+                    MPMediaItem *it = c.representativeItem;
+                    NSDate *d = nil;
+                    for (MPMediaItem *x in c.items) { NSDate *xd = [x valueForProperty:MPMediaItemPropertyLastPlayedDate]; if (xd && (!d || [xd compare:d] == NSOrderedDescending)) d = xd; }
+                    if (!d || !it) continue;
+                    [rows addObject:@[d, c, it]];
+                }
+                [rows sortUsingComparator:^NSComparisonResult(NSArray *a, NSArray *b) { return [b[0] compare:a[0]]; }];
+                for (NSArray *r in rows) {
+                    if (out.count >= 12) break;
+                    MPMediaItem *it = r[2];
+                    UIImage *img = [it.artwork imageWithSize:CGSizeMake(300, 300)];
+                    NSString *t = it.albumTitle.length ? it.albumTitle : (it.title ?: @"");
+                    NSString *s = it.albumArtist.length ? it.albumArtist : (it.artist ?: @"");
+                    [out addObject:@{@"title": t, @"sub": s, @"img": img ?: (id)[NSNull null], @"col": r[1]}];
+                }
+            }
+        } @catch (__unused id e) {}
+        dispatch_async(dispatch_get_main_queue(), ^{
+            gSuggest = out; gSuggestAt = CACurrentMediaTime(); gSuggestLoading = NO;
+            [[NSNotificationCenter defaultCenter] postNotificationName:@"C26SuggestionsChanged" object:nil];
+        });
+    });
+}
+static void PlaySuggestion(NSUInteger i) {
+    if (i >= gSuggest.count) return;
+    @try {
+        MPMediaItemCollection *c = gSuggest[i][@"col"];
+        MPMusicPlayerController *p = [MPMusicPlayerController systemMusicPlayer];
+        [p setQueueWithItemCollection:c];
+        [p play];
+    } @catch (__unused id e) {}
+}
+
 @interface C26BigPlayer : UIView
 @property (nonatomic, strong) UIView *card;
 @property (nonatomic, strong) UIImageView *art;
@@ -4573,6 +4639,106 @@ static void SeekTo(double t) {
 }
 // 1.4.6: the opened Now Playing page, measured off the iOS 26 one (all in units of a 316pt wide card,
 // scaled to the width it really has, so it fits a 13 Pro Max the same way)
+- (void)hideSuggest {
+    UIView *sc = [self viewWithTag:93], *np = [self viewWithTag:94];
+    if (sc && !sc.hidden) sc.hidden = YES;
+    if (np && !np.hidden) np.hidden = YES;
+    _prev.alpha = 1; _next.alpha = 1;
+}
+- (void)sugTap:(UIButton *)b {
+    [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight] impactOccurred];
+    PlaySuggestion((NSUInteger)(b.tag - 1000));
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ gLastFetch = 0; FetchNowPlaying(); });
+}
+// 1.4.8: nothing playing on the big page player: recently played albums (2 rows, swipe sideways), "Not Playing",
+// the controls, volume and output pill, laid out like the iOS 26 one (316 x 565 units)
+- (void)layoutSuggest {
+    CGSize S = self.bounds.size;
+    CGFloat k = MIN(S.width / 316.0, S.height / 565.0);
+    CGFloat ox = round((S.width - 316 * k) / 2), oy = round((S.height - 565 * k) / 2);
+    CGFloat (^X)(CGFloat) = ^CGFloat(CGFloat u) { return ox + round(u * k); };
+    CGFloat (^Y)(CGFloat) = ^CGFloat(CGFloat u) { return oy + round(u * k); };
+    _card.hidden = NO; _card.frame = self.bounds;
+    _card.layer.cornerRadius = MIN(40, MIN(S.width, S.height) * 0.22); _card.layer.borderWidth = gStyle18 ? 0 : 1;
+    for (UIView *v in @[_art, _title, _artist, _progress, _elapsed, _remain]) { v.alpha = 0; v.userInteractionEnabled = NO; }
+    _star.hidden = YES;
+    _volume.hidden = _volLo.hidden = _volHi.hidden = _airCap.hidden = NO;
+    // the carousel
+    UIScrollView *sc = (UIScrollView *)[self viewWithTag:93];
+    if (![sc isKindOfClass:[UIScrollView class]]) {
+        sc = [UIScrollView new]; sc.tag = 93; sc.showsHorizontalScrollIndicator = NO; sc.alwaysBounceHorizontal = YES;
+        sc.clipsToBounds = YES; sc.decelerationRate = UIScrollViewDecelerationRateFast;
+        [self addSubview:sc];
+    }
+    sc.hidden = NO;
+    sc.frame = CGRectMake(0, Y(18), S.width, round(352 * k));
+    NSString *sig = [NSString stringWithFormat:@"%lu|%.2f|%p", (unsigned long)gSuggest.count, k, (__bridge void *)gSuggest];
+    if (![sc.accessibilityIdentifier isEqualToString:sig]) {
+        sc.accessibilityIdentifier = sig;
+        for (UIView *v in [sc.subviews copy]) [v removeFromSuperview];
+        CGFloat side = round(129 * k), step = round(139 * k), top0 = round(6 * k);
+        for (NSUInteger i = 0; i < gSuggest.count; i++) {
+            NSDictionary *d = gSuggest[i];
+            NSUInteger col = i / 2, row = i % 2;
+            CGFloat x = X(24) + col * step, y = top0 + row * round(171 * k);
+            UIImageView *iv = [[UIImageView alloc] initWithFrame:CGRectMake(x, y, side, side)];
+            iv.contentMode = UIViewContentModeScaleAspectFill; iv.clipsToBounds = YES;
+            iv.layer.cornerRadius = round(8 * k); iv.layer.cornerCurve = kCACornerCurveContinuous;
+            iv.backgroundColor = [UIColor colorWithWhite:1 alpha:0.12];
+            if ([d[@"img"] isKindOfClass:[UIImage class]]) iv.image = d[@"img"];
+            [sc addSubview:iv];
+            // Music badge
+            CGFloat bs = round(24 * k);
+            UIView *badge = [[UIView alloc] initWithFrame:CGRectMake(x + side - bs - round(7 * k), y + side - bs - round(7 * k), bs, bs)];
+            badge.backgroundColor = [UIColor colorWithWhite:0.08 alpha:0.9]; badge.layer.cornerRadius = round(6 * k); badge.layer.cornerCurve = kCACornerCurveContinuous;
+            UIImageView *note = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"music.note" withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:round(13 * k) weight:UIImageSymbolWeightBold]]];
+            note.tintColor = [UIColor colorWithRed:0.98 green:0.24 blue:0.33 alpha:1]; note.contentMode = UIViewContentModeCenter; note.frame = badge.bounds;
+            [badge addSubview:note]; [sc addSubview:badge];
+            UILabel *t = [[UILabel alloc] initWithFrame:CGRectMake(x - round(4 * k), y + side + round(5 * k), side + round(8 * k), round(17 * k))];
+            t.text = d[@"title"]; t.textColor = UIColor.whiteColor; t.textAlignment = NSTextAlignmentCenter;
+            t.font = [UIFont systemFontOfSize:round(13 * k) weight:UIFontWeightSemibold];
+            [sc addSubview:t];
+            UILabel *s = [[UILabel alloc] initWithFrame:CGRectMake(x - round(4 * k), CGRectGetMaxY(t.frame), side + round(8 * k), round(16 * k))];
+            s.text = d[@"sub"]; s.textColor = [UIColor colorWithWhite:1 alpha:0.75]; s.textAlignment = NSTextAlignmentCenter;
+            s.font = [UIFont systemFontOfSize:round(13 * k) weight:UIFontWeightRegular];
+            [sc addSubview:s];
+            UIButton *tap = [UIButton buttonWithType:UIButtonTypeCustom];
+            tap.frame = CGRectMake(x, y, side, side + round(40 * k)); tap.tag = 1000 + (NSInteger)i;
+            [tap addTarget:self action:@selector(sugTap:) forControlEvents:UIControlEventTouchUpInside];
+            [sc addSubview:tap];
+        }
+        NSUInteger cols = (gSuggest.count + 1) / 2;
+        sc.contentSize = CGSizeMake(X(24) + cols * step + round(14 * k), sc.bounds.size.height);
+    }
+    // "Not Playing"
+    UILabel *np = (UILabel *)[self viewWithTag:94];
+    if (![np isKindOfClass:[UILabel class]]) { np = [UILabel new]; np.tag = 94; np.text = @"Not Playing"; np.textColor = UIColor.whiteColor; [self addSubview:np]; }
+    np.hidden = NO;
+    np.font = [UIFont systemFontOfSize:round(19 * k) weight:UIFontWeightSemibold];
+    np.frame = CGRectMake(X(24), Y(384) - round(13 * k), round(268 * k), round(26 * k));
+    // controls: no star; previous / next dimmed (nothing to skip)
+    CGFloat cy = Y(433), cx = X(158), g = round(64 * k), pw = round(64 * k), bw = round(50 * k);
+    _play.frame = CGRectMake(cx - pw / 2, cy - pw / 2, pw, pw);
+    _prev.frame = CGRectMake(cx - g - bw / 2, cy - bw / 2, bw, bw);
+    _next.frame = CGRectMake(cx + g - bw / 2, cy - bw / 2, bw, bw);
+    _prev.alpha = 0.4; _next.alpha = 0.4;
+    CGFloat vy = Y(489);
+    _volLo.frame = CGRectMake(X(30) - 7, vy - 8, 15, 16);
+    _volume.frame = CGRectMake(X(49), vy - 8, round(210 * k), 16);
+    _volHi.frame = CGRectMake(X(281) - 12, vy - 8, 24, 16);
+    UILabel *al = (UILabel *)[_airCap viewWithTag:2];
+    { NSString *rl = RouteLabel(); if (![al.text isEqualToString:rl]) al.text = rl; SetRouteGlyph((UIImageView *)[_airCap viewWithTag:1], round(13 * k)); }
+    UIFont *pf = [UIFont systemFontOfSize:round(15 * k) weight:UIFontWeightMedium];
+    if (![al.font isEqual:pf]) al.font = pf;
+    CGFloat tw = ceil([al.text ?: @"" sizeWithAttributes:@{NSFontAttributeName: pf}].width);
+    CGFloat ch = round(32 * k), iw = round(17 * k), cw = MIN(round(268 * k), 14 + iw + 7 + tw + 16);
+    _airCap.frame = CGRectMake(round(cx - cw / 2), Y(526) - round(ch / 2), cw, ch); _airCap.layer.cornerRadius = ch / 2;
+    [_airCap viewWithTag:1].frame = CGRectMake(14, (ch - 16) / 2, iw, 16);
+    al.frame = CGRectMake(14 + iw + 7, 0, tw + 2, ch);
+    _route.frame = _airCap.frame; _route.alpha = 0.02;
+    [self viewWithTag:92].hidden = YES;
+    [self viewWithTag:91].frame = _airCap.frame; [self bringSubviewToFront:[self viewWithTag:91]];
+}
 - (void)layoutExpanded {
     CGSize S = self.bounds.size;
     // the iOS 26 page is 316 x 565 units: scale it to whatever size the page really has (both ways), centered
@@ -4635,6 +4801,8 @@ static void SeekTo(double t) {
 - (void)layoutSubviews {
     [super layoutSubviews];
     if (_expandedStyle) { [self layoutExpanded]; return; }
+    if (_mode >= 6 && _idle && gSuggest.count) { [self layoutSuggest]; return; }
+    [self hideSuggest];
     CGSize S = self.bounds.size;
     _card.frame = self.bounds; _card.layer.borderWidth = gStyle18 ? 0 : 1;
     _card.layer.cornerRadius = MIN(40, MIN(S.width, S.height) * 0.22);
@@ -4727,6 +4895,15 @@ static void SeekTo(double t) {
     FetchNowPlaying();
     { NSString *rk = [RouteLabel() stringByAppendingString:RouteIcon()]; if (![rk isEqualToString:objc_getAssociatedObject(self, kLastValue)]) { objc_setAssociatedObject(self, kLastValue, rk, OBJC_ASSOCIATION_RETAIN_NONATOMIC); [self setNeedsLayout]; } }
     BOOL idle = gNPTitle.length == 0;
+    if (idle && _mode >= 6 && !_expandedStyle) LoadSuggestions();
+    {
+        static const void *kSugObs = &kSugObs;
+        if (!objc_getAssociatedObject(self, kSugObs)) {
+            __weak C26BigPlayer *ws = self;
+            id tok = [[NSNotificationCenter defaultCenter] addObserverForName:@"C26SuggestionsChanged" object:nil queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *n) { [ws setNeedsLayout]; }];
+            objc_setAssociatedObject(self, kSugObs, tok, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+    }
     if (idle != _idle) {
         _idle = idle;
         [UIView animateWithDuration:0.45 delay:0 usingSpringWithDamping:0.85 initialSpringVelocity:0 options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction animations:^{ [self setNeedsLayout]; [self layoutIfNeeded]; } completion:nil];
