@@ -1095,6 +1095,27 @@ static C26PassView *BuildExpandedOverlay(UIView *module) {
 }
 
 static CFTimeInterval gExpSeenAt;
+// 1.4.7: Apple's glass platter behind the opened music page; hidden only while nothing plays
+// (then our compact card wraps the controls instead of a big empty platter)
+static const void *kBgHid = &kBgHid;
+static UIView *ExpandedBackground(UIView *module) {
+    for (UIResponder *r = module.nextResponder; r; r = r.nextResponder) {
+        if (![r isKindOfClass:[UIViewController class]]) continue;
+        if ([NSStringFromClass([r class]) containsString:@"ContentModuleContainerViewController"]) {
+            id bg = nil; @try { bg = [r valueForKey:@"backgroundView"]; } @catch (__unused id e) {}
+            return [bg isKindOfClass:[UIView class]] ? bg : nil;
+        }
+    }
+    return nil;
+}
+static void SetExpandedBackgroundHidden(UIView *module, BOOL hide) {
+    UIView *bg = ExpandedBackground(module);
+    if (!bg) return;
+    BOOL was = [objc_getAssociatedObject(bg, kBgHid) boolValue];
+    if (was == hide) return;
+    objc_setAssociatedObject(bg, kBgHid, hide ? @YES : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    [UIView animateWithDuration:0.3 delay:0 options:UIViewAnimationOptionBeginFromCurrentState animations:^{ bg.alpha = hide ? 0 : 1; } completion:nil];
+}
 @class C26BigPlayer;
 static C26BigPlayer *ExpandedPlayer(UIView *o, CGRect f);
 static void ExpandedPlayerRefresh(UIView *bp);
@@ -1112,7 +1133,9 @@ static void StyleExpanded(UIView *module) {
 
     // 1.4.6: the opened Now Playing page is our own iOS 26 layout on top of Apple's platter
     // (only here: the small module and the page players keep their own layouts)
-    if (S.height > 300) {
+    BOOL inBig = NO;   // 1.4.7: Apple's player inside a big page module (under our page player) is not the opened page
+    for (UIView *p = module.superview; p && !inBig; p = p.superview) { UIView *bv = [p viewWithTag:0x43323650]; if (bv && bv != module && ![bv isDescendantOfView:module]) inBig = YES; if ([NSStringFromClass([p class]) containsString:@"ModuleContainerView"]) break; }
+    if (S.height > 300 && !inBig) {
         UIView *bp = (UIView *)ExpandedPlayer(o, o.bounds);
         [o viewWithTag:21].hidden = YES; [o viewWithTag:24].hidden = YES;
         BOOL routing = gExpRoutingAt > 0;
@@ -1126,13 +1149,14 @@ static void StyleExpanded(UIView *module) {
                 NSString *n = NSStringFromClass([v class]);
                 if (([n containsString:@"Routing"] || [n containsString:@"RouteList"] || [n containsString:@"Picker"]) && v.bounds.size.height > S.height * 0.3) { listUp = YES; break; }
             }
-            if (listUp || CACurrentMediaTime() - gExpRoutingAt < 1.0) { if (bp.alpha > 0) bp.alpha = 0; gMusicDebug = @"expanded: routing"; return; }
+            if (listUp || CACurrentMediaTime() - gExpRoutingAt < 1.0) { if (bp.alpha > 0) bp.alpha = 0; SetExpandedBackgroundHidden(module, NO); gMusicDebug = @"expanded: routing"; return; }
             gExpRoutingAt = 0;
             [UIView animateWithDuration:0.25 animations:^{ bp.alpha = 1; }];
         }
         for (UIView *v in module.subviews) if (v != o) HideMusic(v);
         [o bringSubviewToFront:bp];
         ExpandedPlayerRefresh(bp);
+        SetExpandedBackgroundHidden(module, gNPTitle.length == 0);
         gMusicDebug = [NSString stringWithFormat:@"expanded(ios26) %.0fx%.0f np=%@", S.width, S.height, gNPTitle ?: @"(none)"];
         return;
     }
@@ -1283,7 +1307,7 @@ static double C26PrefW(id self, SEL _cmd) {
     return round(W * 0.804);
 }
 static void HookExpandedSize(UIView *module) {
-    static BOOL done; if (done) return;
+    static BOOL done; if ((YES)) return;   // 1.4.7: off: iOS took these sizes differently and the page came out too short
     for (UIResponder *r = module.nextResponder; r; r = r.nextResponder) {
         if (![r isKindOfClass:[UIViewController class]]) continue;
         Class C = [r class];
@@ -1299,6 +1323,7 @@ static void HookExpandedSize(UIView *module) {
 static void StyleModule(UIView *module) {
     CGSize S = module.bounds.size;
     @try { HookExpandedSize(module); } @catch (__unused id e) {}
+    if (S.height <= 300) SetExpandedBackgroundHidden(module, NO);   // 1.4.7: the platter is always back outside the opened page
     // Compact (square) module only; the expanded one is left alone.
     if (S.width < 120 || S.width > 240 || fabs(S.width - S.height) > 40) { StyleExpanded(module); return; }
     SwitchMode(module, @"compact");
@@ -4550,35 +4575,48 @@ static void SeekTo(double t) {
 // scaled to the width it really has, so it fits a 13 Pro Max the same way)
 - (void)layoutExpanded {
     CGSize S = self.bounds.size;
-    CGFloat k = S.width / 316.0;
-    _card.hidden = YES;   // Apple's own platter is the glass behind it
+    // the iOS 26 page is 316 x 565 units: scale it to whatever size the page really has (both ways), centered
+    CGFloat k = MIN(S.width / 316.0, S.height / 565.0);
+    CGFloat ox = round((S.width - 316 * k) / 2), oy = round((S.height - 565 * k) / 2);
     BOOL idle = _idle;
+    if (idle) {
+        // nothing playing: no artwork / title / progress; the controls sit in a compact card that wraps them
+        // (units 396..566: buttons, volume, output pill), centered on the page
+        CGFloat cardH = round(178 * k), cardY = round((S.height - cardH) / 2);
+        oy = cardY - round(396 * k) + round(4 * k);
+        _card.hidden = NO;
+        _card.frame = CGRectMake(ox, cardY, round(316 * k), cardH);
+        _card.layer.cornerRadius = MIN(40, cardH * 0.22);
+        _card.layer.borderWidth = 1;
+    } else _card.hidden = YES;   // Apple's own platter is the glass behind it
     for (UIView *v in @[_art, _title, _artist, _progress, _elapsed, _remain]) { v.hidden = NO; v.alpha = idle ? 0 : 1; v.userInteractionEnabled = !idle; }
     _volume.hidden = _volLo.hidden = _volHi.hidden = _star.hidden = _airCap.hidden = NO;
-    CGFloat pad = round(24 * k), a = S.width - pad * 2;
-    _art.frame = CGRectMake(pad, round(24 * k), a, a); _art.layer.cornerRadius = round(10 * k);
+    CGFloat (^X)(CGFloat) = ^CGFloat(CGFloat u) { return ox + round(u * k); };
+    CGFloat (^Y)(CGFloat) = ^CGFloat(CGFloat u) { return oy + round(u * k); };
+    CGFloat pad = round(24 * k), a = round(268 * k);
+    _art.frame = CGRectMake(X(24), Y(24), a, a); _art.layer.cornerRadius = round(10 * k);
     UIFont *tf = [UIFont systemFontOfSize:round(17 * k) weight:UIFontWeightSemibold], *af = [UIFont systemFontOfSize:round(17 * k) weight:UIFontWeightRegular];
     if (![_title.font isEqual:tf]) _title.font = tf;
     if (![_artist.font isEqual:af]) _artist.font = af;
-    _title.frame = CGRectMake(pad, round(323 * k - tf.lineHeight / 2), a, ceil(tf.lineHeight));
-    _artist.frame = CGRectMake(pad, round(341 * k - af.lineHeight / 2), a, ceil(af.lineHeight));
+    _title.frame = CGRectMake(X(24), Y(323) - round(tf.lineHeight / 2), a, ceil(tf.lineHeight));
+    _artist.frame = CGRectMake(X(24), Y(341) - round(af.lineHeight / 2), a, ceil(af.lineHeight));
     // row 1: full-width progress bar; row 2: elapsed left, remaining right (under it)
-    _progress.frame = CGRectMake(pad, round(371 * k) - 8, a, 16);
+    _progress.frame = CGRectMake(X(24), Y(371) - 8, a, 16);
     UIFont *mf = [UIFont monospacedDigitSystemFontOfSize:round(13 * k) weight:UIFontWeightMedium];
     _elapsed.font = mf; _remain.font = mf;
-    _elapsed.frame = CGRectMake(pad, round(390 * k) - 9, 90, 18); _remain.frame = CGRectMake(S.width - pad - 90, round(390 * k) - 9, 90, 18);
-    // star, previous, play / pause, next: centers 57pt apart, play centered
-    CGFloat cy = round(430 * k), cx = S.width / 2, g = round(57 * k);
+    _elapsed.frame = CGRectMake(X(24), Y(390) - 9, 90, 18); _remain.frame = CGRectMake(X(292) - 90, Y(390) - 9, 90, 18);
+    // star, previous, play / pause, next: centers 57 units apart, play centered
+    CGFloat cy = Y(430), cx = X(158), g = round(57 * k);
     CGFloat pw = round(64 * k), bw = round(50 * k);
     _play.frame = CGRectMake(cx - pw / 2, cy - pw / 2, pw, pw);
     _prev.frame = CGRectMake(cx - g - bw / 2, cy - bw / 2, bw, bw);
     _next.frame = CGRectMake(cx + g - bw / 2, cy - bw / 2, bw, bw);
     _star.frame = CGRectMake(cx - 2 * g - 22, cy - 22, 44, 44);
     // volume
-    CGFloat vy = round(489 * k);
-    _volLo.frame = CGRectMake(round(30 * k) - 7, vy - 8, 15, 16);
-    _volume.frame = CGRectMake(round(49 * k), vy - 8, round(210 * k), 16);
-    _volHi.frame = CGRectMake(round(281 * k) - 12, vy - 8, 24, 16);
+    CGFloat vy = Y(489);
+    _volLo.frame = CGRectMake(X(30) - 7, vy - 8, 15, 16);
+    _volume.frame = CGRectMake(X(49), vy - 8, round(210 * k), 16);
+    _volHi.frame = CGRectMake(X(281) - 12, vy - 8, 24, 16);
     // output pill: compact, sized to the device name
     UILabel *al = (UILabel *)[_airCap viewWithTag:2];
     { NSString *rl = RouteLabel(); if (![al.text isEqualToString:rl]) al.text = rl; SetRouteGlyph((UIImageView *)[_airCap viewWithTag:1], round(13 * k)); }
@@ -4586,12 +4624,13 @@ static void SeekTo(double t) {
     if (![al.font isEqual:pf]) al.font = pf;
     CGFloat tw = ceil([al.text ?: @"" sizeWithAttributes:@{NSFontAttributeName: pf}].width);
     CGFloat ch = round(32 * k), iw = round(17 * k), cw = MIN(a, 14 + iw + 7 + tw + 16);
-    _airCap.frame = CGRectMake(round((S.width - cw) / 2), round(526 * k - ch / 2), cw, ch); _airCap.layer.cornerRadius = ch / 2;
+    _airCap.frame = CGRectMake(round(cx - cw / 2), Y(526) - round(ch / 2), cw, ch); _airCap.layer.cornerRadius = ch / 2;
     [_airCap viewWithTag:1].frame = CGRectMake(14, (ch - 16) / 2, iw, 16);
     al.frame = CGRectMake(14 + iw + 7, 0, tw + 2, ch);
     _route.frame = _airCap.frame; _route.alpha = 0.02;
     [self viewWithTag:92].hidden = YES;
     [self viewWithTag:91].frame = _airCap.frame; [self bringSubviewToFront:[self viewWithTag:91]];
+    (void)pad;
 }
 - (void)layoutSubviews {
     [super layoutSubviews];
