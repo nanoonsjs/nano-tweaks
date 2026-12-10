@@ -4517,18 +4517,36 @@ static void LoadSuggestions(void) {
         } @catch (__unused id e) {}
         dispatch_async(dispatch_get_main_queue(), ^{
             gSuggest = out; gSuggestAt = CACurrentMediaTime(); gSuggestLoading = NO;
+            if (out.count) WarmMusicPlayer();
             [[NSNotificationCenter defaultCenter] postNotificationName:@"C26SuggestionsChanged" object:nil];
         });
     });
 }
+// 1.4.9: talking to Music blocks while it sets up the queue (that was the freeze): it all happens on a queue of
+// its own, the player is connected ahead of time, and playback starts as soon as Music says it's ready
+static dispatch_queue_t SuggestQueue(void) {
+    static dispatch_queue_t q; static dispatch_once_t o;
+    dispatch_once(&o, ^{ q = dispatch_queue_create("com.nano.control26.suggest", DISPATCH_QUEUE_SERIAL); });
+    return q;
+}
+static MPMusicPlayerController *gSysPlayer;
+static void WarmMusicPlayer(void) {
+    if (gSysPlayer) return;
+    dispatch_async(SuggestQueue(), ^{ @try { if (!gSysPlayer) gSysPlayer = [MPMusicPlayerController systemMusicPlayer]; } @catch (__unused id e) {} });
+}
 static void PlaySuggestion(NSUInteger i) {
     if (i >= gSuggest.count) return;
-    @try {
-        MPMediaItemCollection *c = gSuggest[i][@"col"];
-        MPMusicPlayerController *p = [MPMusicPlayerController systemMusicPlayer];
-        [p setQueueWithItemCollection:c];
-        [p play];
-    } @catch (__unused id e) {}
+    MPMediaItemCollection *c = gSuggest[i][@"col"];
+    dispatch_async(SuggestQueue(), ^{
+        @try {
+            MPMusicPlayerController *p = gSysPlayer ?: [MPMusicPlayerController systemMusicPlayer];
+            gSysPlayer = p;
+            [p setQueueWithItemCollection:c];
+            if ([p respondsToSelector:@selector(prepareToPlayWithCompletionHandler:)]) {
+                [p prepareToPlayWithCompletionHandler:^(__unused NSError *err) { @try { [p play]; } @catch (__unused id e) {} }];
+            } else [p play];
+        } @catch (__unused id e) {}
+    });
 }
 
 @interface C26BigPlayer : UIView
@@ -4648,7 +4666,16 @@ static void PlaySuggestion(NSUInteger i) {
 - (void)sugTap:(UIButton *)b {
     [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight] impactOccurred];
     PlaySuggestion((NSUInteger)(b.tag - 1000));
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ gLastFetch = 0; FetchNowPlaying(); });
+    // right away: the card dips and play turns to pause (the real state follows when Music answers)
+    UIView *art = nil;
+    for (UIView *v in b.superview.subviews) if ([v isKindOfClass:[UIImageView class]] && CGRectContainsPoint(b.frame, v.center)) { art = v; break; }
+    [UIView animateWithDuration:0.12 animations:^{ art.transform = CGAffineTransformMakeScale(0.94, 0.94); } completion:^(__unused BOOL f) {
+        [UIView animateWithDuration:0.45 delay:0 usingSpringWithDamping:0.6 initialSpringVelocity:0 options:0 animations:^{ art.transform = CGAffineTransformIdentity; } completion:nil];
+    }];
+    objc_setAssociatedObject(_play, kLastValue, @"pause.fill", OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    [_play setImage:[UIImage systemImageNamed:@"pause.fill" withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:40 weight:UIImageSymbolWeightBold]] forState:UIControlStateNormal];
+    gIsPlaying = YES;
+    for (NSNumber *t in @[@0.6, @1.5, @3.0]) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(t.doubleValue * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ gLastFetch = 0; FetchNowPlaying(); });
 }
 // 1.4.8: nothing playing on the big page player: recently played albums (2 rows, swipe sideways), "Not Playing",
 // the controls, volume and output pill, laid out like the iOS 26 one (316 x 565 units)
