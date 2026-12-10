@@ -3487,12 +3487,12 @@ static void PlaceTopButtons(UIViewController *vc) {
     UIWindow *w = host.window;
     if (!w || cv.window != w) return;
     if (!plus) {
-        plus = GlassButton(@"plus", 17); plus.tag = TOPPLUS_TAG;
+        plus = GlassButton(@"plus", 14); plus.tag = TOPPLUS_TAG;
         [plus addTarget:[C26EditCtl shared] action:@selector(plus:) forControlEvents:UIControlEventTouchUpInside];
         [host addSubview:plus];
     }
     if (!pw) {
-        pw = GlassButton(@"power", 17); pw.tag = TOPPOWER_TAG;
+        pw = GlassButton(@"power", 14); pw.tag = TOPPOWER_TAG;
         UILongPressGestureRecognizer *hold = [[UILongPressGestureRecognizer alloc] initWithTarget:[C26EditCtl shared] action:@selector(powerHold:)];
         hold.minimumPressDuration = 0.45; hold.allowableMovement = 30;
         [pw addGestureRecognizer:hold];
@@ -3507,7 +3507,7 @@ static void PlaceTopButtons(UIViewController *vc) {
     C26Grid gr = GridIn(cv);
     if (!gr.ok) return;
     CGRect r0 = [cv convertRect:GridCell(gr, 0, 0) toView:nil], r3 = [cv convertRect:GridCell(gr, 3, 0) toView:nil];
-    CGFloat d = 38;
+    CGFloat d = 32;   // 1.5: smaller, no outline
     // on the top status bar line (where iOS 18/26 puts them), lined up with the outer columns
     CGFloat top = w.safeAreaInsets.top;
     CGFloat cy = top > 30 ? top - 6 : MAX(top, 20) + 6;
@@ -3515,11 +3515,12 @@ static void PlaceTopButtons(UIViewController *vc) {
     CGRect wf = [w convertRect:CGRectMake(CGRectGetMaxX(r3) - d - 4, cy - d / 2, d, d) toView:host];
     if (!CGRectEqualToRect(plus.frame, pf) && CGAffineTransformIsIdentity(plus.transform)) { plus.frame = pf; RoundGlass(plus); }
     if (!CGRectEqualToRect(pw.frame, wf) && CGAffineTransformIsIdentity(pw.transform)) { pw.frame = wf; RoundGlass(pw); }
+    for (UIButton *tb in @[plus, pw]) { UIView *fx = [tb viewWithTag:1]; if (fx.layer.borderWidth != 0) fx.layer.borderWidth = 0; }
     NSString *sym = gEditing ? @"checkmark" : @"plus";
     if (![objc_getAssociatedObject(plus, kEditIdent) isEqual:sym]) {
         objc_setAssociatedObject(plus, kEditIdent, sym, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         [UIView transitionWithView:plus duration:0.25 options:UIViewAnimationOptionTransitionCrossDissolve animations:^{
-            [plus setImage:[UIImage systemImageNamed:sym withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:17 weight:UIImageSymbolWeightSemibold]] forState:UIControlStateNormal];
+            [plus setImage:[UIImage systemImageNamed:sym withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:14 weight:UIImageSymbolWeightSemibold]] forState:UIControlStateNormal];
         } completion:nil];
     }
     if (gClosing) {
