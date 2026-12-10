@@ -123,8 +123,21 @@ static id RetractText(id self, SEL _cmd, unsigned long long cnt, id names, BOOL 
 
 static NSString *UnsentLogText(void) { return [NSString stringWithContentsOfFile:[UNSENT_DIR stringByAppendingPathComponent:@"log.txt"] encoding:NSUTF8StringEncoding error:nil] ?: @""; }
 // the background part (in imagent) writes "loaded in imagent" each time it starts
-static BOOL UnsentServiceLoaded(void) { return [UnsentLogText() containsString:@"loaded in imagent"]; }
-static BOOL UnsentServiceHooked(void) { NSString *l = UnsentLogText(); NSRange r = [l rangeOfString:@"loaded in imagent" options:NSBackwardsSearch]; return r.location != NSNotFound && [[l substringFromIndex:r.location] containsString:@"hooked edit commands"]; }
+// 2.1.3: the log keeps only its last lines, so the "loaded" line can be gone even though everything works:
+// a status file written at start, or any unsend / edit it handled, counts as running and watching too
+static NSDictionary *UnsentStatus(void) { return [NSDictionary dictionaryWithContentsOfFile:[UNSENT_DIR stringByAppendingPathComponent:@"status.plist"]]; }
+static BOOL UnsentServiceLoaded(void) {
+    NSString *l = UnsentLogText();
+    return UnsentStatus() != nil || [l containsString:@"loaded in imagent"] || [l containsString:@"edit command:"] || [l containsString:@"retract mark:"];
+}
+static BOOL UnsentServiceHooked(void) {
+    NSDictionary *st = UnsentStatus();
+    if (st) return [st[@"hooked"] boolValue];
+    NSString *l = UnsentLogText();
+    NSRange r = [l rangeOfString:@"loaded in imagent" options:NSBackwardsSearch];
+    if (r.location != NSNotFound) return [[l substringFromIndex:r.location] containsString:@"hooked edit commands"] || [[l substringFromIndex:r.location] containsString:@"edit command:"];
+    return [l containsString:@"edit command:"];
+}
 
 @interface M26UnsentHelpVC : UITableViewController
 @end

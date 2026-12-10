@@ -119,8 +119,11 @@ static void AddRetracted(id self, SEL _cmd, long long idx) {
     KLog(@"loaded in %@ (pid %d)", [NSProcessInfo processInfo].processName, getpid());
     Class C = NSClassFromString(@"IMEditMessageCommandProcessingPipelineComponent");
     SEL s = NSSelectorFromString(@"runIndividuallyWithInput:");
-    if (C && class_getInstanceMethod(C, s)) { MSHookMessageEx(C, s, (IMP)Run, (IMP *)&origRun); KLog(@"hooked edit commands"); }
+    BOOL hooked = NO;
+    if (C && class_getInstanceMethod(C, s)) { MSHookMessageEx(C, s, (IMP)Run, (IMP *)&origRun); KLog(@"hooked edit commands"); hooked = YES; }
     else KLog(@"edit command class missing: %@", C);
+    // 2.1.3: a small status file for the help screen (the log gets trimmed)
+    [@{@"loadedAt": @([NSDate date].timeIntervalSince1970), @"hooked": @(hooked), @"pid": @(getpid())} writeToFile:DIR @"/status.plist" atomically:YES];
     Class M = NSClassFromString(@"IMMessageItem");
     SEL r = @selector(addRetractedPartIndex:);
     if (M && class_getInstanceMethod(M, r)) MSHookMessageEx(M, r, (IMP)AddRetracted, (IMP *)&origAddRetracted);
