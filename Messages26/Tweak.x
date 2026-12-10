@@ -5212,7 +5212,7 @@ static NSArray *FeatRows(void) {   // key, title, icon, color, footer
     if ([k isEqualToString:@"lock"] && Opt(@"lock")) return 3;
     if ([k isEqualToString:@"spell"] && Opt(@"spell")) return 2;
     if ([k isEqualToString:@"save"] && Opt(@"save")) return 2;
-    if ([k isEqualToString:@"keepunsent"] && Opt(@"keepunsent")) return 2;
+    if ([k isEqualToString:@"keepunsent"]) return 1 + (Opt(@"keepunsent") ? 1 : 0) + (ProUnlocked() ? 1 : 0);   // 2.1.2: + How It Works
     if ([k isEqualToString:@"remind"] && Opt(@"remind")) return 2;
     if ([k isEqualToString:@"unsend"] && Opt(@"unsend")) return 2;
     if ([k isEqualToString:@"sched"] && Opt(@"sched") && Scheduled().count) return 2;
@@ -5268,6 +5268,10 @@ static NSArray *FeatRows(void) {   // key, title, icon, color, footer
         return c;
     }
     if ([r[0] isEqualToString:@"spell"]) { c.textLabel.text = @"Ignored Words"; c.detailTextLabel.text = [NSString stringWithFormat:@"%lu", (unsigned long)IgnoredWords().count]; c.accessoryType = UITableViewCellAccessoryDisclosureIndicator; return c; }
+    if ([r[0] isEqualToString:@"keepunsent"] && (ip.row == 2 || !Opt(@"keepunsent"))) {
+        c.textLabel.text = @"How It Works · Not Working?"; c.imageView.image = [UIImage systemImageNamed:@"questionmark.circle"];
+        c.accessoryType = UITableViewCellAccessoryDisclosureIndicator; return c;
+    }
     if ([r[0] isEqualToString:@"keepunsent"]) { c.textLabel.text = @"Unsent Messages"; c.detailTextLabel.text = [NSString stringWithFormat:@"%lu", (unsigned long)UnsentRows().count]; c.accessoryType = UITableViewCellAccessoryDisclosureIndicator; return c; }
     if ([r[0] isEqualToString:@"save"]) { c.textLabel.text = @"Saved Messages"; c.detailTextLabel.text = [NSString stringWithFormat:@"%lu", (unsigned long)SavedMsgs().count]; c.accessoryType = UITableViewCellAccessoryDisclosureIndicator; return c; }
     if ([r[0] isEqualToString:@"remind"]) { c.textLabel.text = @"Upcoming Reminders"; c.detailTextLabel.text = [NSString stringWithFormat:@"%lu", (unsigned long)Reminders().count]; c.accessoryType = UITableViewCellAccessoryDisclosureIndicator; return c; }
@@ -5336,6 +5340,12 @@ static NSArray *FeatRows(void) {   // key, title, icon, color, footer
     [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleMedium] impactOccurred];
     SetOpt(FeatRows()[sw.tag - 1][0], sw.on);
     @try { UnsentSyncFlag(); } @catch (__unused id e) {}
+    // 2.1.2: the first time a Pro user turns on Keep Unsent, show how it works
+    if (sw.on && [fk isEqualToString:@"keepunsent"] && ![[NSUserDefaults standardUserDefaults] boolForKey:@"m26.unsentHelpShown"]) {
+        [[NSUserDefaults standardUserDefaults] setBool:YES forKey:@"m26.unsentHelpShown"];
+        __weak typeof(self) me = self;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.7 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ [me.navigationController pushViewController:[[M26UnsentHelpVC alloc] initWithStyle:UITableViewStyleInsetGrouped] animated:YES]; });
+    }
     NSArray *row = FeatRows()[sw.tag - 1];
     M26SheetIsland(self.navigationController.view ?: self.view, row[1], row[2], row[3], sw.on);
     // the row answers too: its icon hops and the row swells a little
@@ -5366,6 +5376,7 @@ static NSArray *FeatRows(void) {   // key, title, icon, color, footer
     NSString *k = FeatRows()[ip.section - 1][0];
     if (ip.row == 1 && [k isEqualToString:@"lock"]) [self.navigationController pushViewController:[[M26LockListVC alloc] initWithStyle:UITableViewStyleInsetGrouped] animated:YES];
     if (ip.row == 1 && [k isEqualToString:@"spell"]) { [self.navigationController pushViewController:[[M26WordsVC alloc] initWithStyle:UITableViewStyleInsetGrouped] animated:YES]; return; }
+    if (ip.row >= 1 && [k isEqualToString:@"keepunsent"] && (ip.row == 2 || !Opt(@"keepunsent"))) { [self.navigationController pushViewController:[[M26UnsentHelpVC alloc] initWithStyle:UITableViewStyleInsetGrouped] animated:YES]; return; }
     if (ip.row == 1 && [k isEqualToString:@"keepunsent"]) { M26UnsentVC *l = [[M26UnsentVC alloc] initWithStyle:UITableViewStyleInsetGrouped]; [self.navigationController pushViewController:l animated:YES]; }
     if (ip.row == 1 && [k isEqualToString:@"save"]) { M26ListVC *l = [[M26ListVC alloc] initWithStyle:UITableViewStyleInsetGrouped]; l.kind = 0; [self.navigationController pushViewController:l animated:YES]; }
     if (ip.row == 1 && [k isEqualToString:@"remind"]) { M26ListVC *l = [[M26ListVC alloc] initWithStyle:UITableViewStyleInsetGrouped]; l.kind = 1; [self.navigationController pushViewController:l animated:YES]; }

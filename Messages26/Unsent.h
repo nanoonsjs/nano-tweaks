@@ -119,6 +119,82 @@ static id RetractText(id self, SEL _cmd, unsigned long long cnt, id names, BOOL 
 }
 @end
 
+#pragma mark - 2.1.2: how it works + "not working?" (Pro)
+
+static NSString *UnsentLogText(void) { return [NSString stringWithContentsOfFile:[UNSENT_DIR stringByAppendingPathComponent:@"log.txt"] encoding:NSUTF8StringEncoding error:nil] ?: @""; }
+// the background part (in imagent) writes "loaded in imagent" each time it starts
+static BOOL UnsentServiceLoaded(void) { return [UnsentLogText() containsString:@"loaded in imagent"]; }
+static BOOL UnsentServiceHooked(void) { NSString *l = UnsentLogText(); NSRange r = [l rangeOfString:@"loaded in imagent" options:NSBackwardsSearch]; return r.location != NSNotFound && [[l substringFromIndex:r.location] containsString:@"hooked edit commands"]; }
+
+@interface M26UnsentHelpVC : UITableViewController
+@end
+@implementation M26UnsentHelpVC
+- (void)viewDidLoad { [super viewDidLoad]; self.title = @"Keep Unsent Messages"; }
+- (void)viewWillAppear:(BOOL)a { [super viewWillAppear:a]; [self.tableView reloadData]; }
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tv { return 4; }
+- (NSArray *)steps {
+    return @[@[@"1.circle.fill", @"Turn it on first", @"Only messages unsent after the switch is on can be kept. Anything unsent before that is already gone."],
+             @[@"2.circle.fill", @"Someone unsends a message", @"When a person unsends an iMessage they sent you, Messages26 saves it right before iOS wipes it."],
+             @[@"3.circle.fill", @"Read it in the chat", @"Under \"… unsent a message\" you'll see what it said, in italics."],
+             @[@"4.circle.fill", @"Photos, videos and files too", @"Attachments they unsend are kept. Open them from Messages26 settings → Keep Unsent Messages → Unsent Messages."]];
+}
+- (NSArray *)checks {
+    BOOL pro = ProUnlocked(), on = Opt(@"keepunsent"), loaded = UnsentServiceLoaded(), hooked = UnsentServiceHooked();
+    BOOL flag = [[NSFileManager defaultManager] fileExistsAtPath:[UNSENT_DIR stringByAppendingPathComponent:@"on"]];
+    return @[@[@(pro), @"Messages26 Pro is active", pro ? @"Your key is unlocked on this iPhone." : @"Keep Unsent is a Pro feature: unlock Pro in Messages26 settings."],
+             @[@(on && flag), @"The switch is on", on && flag ? @"The background part has been told to keep unsends." : @"Turn on Keep Unsent Messages (if it's on, turn it off and on once)."],
+             @[@(loaded), @"The background part is running", loaded ? @"It loaded inside the Messages service." : @"It hasn't started yet: do step 1 under \"Not working?\" below."],
+             @[@(hooked), @"It's watching for unsends", hooked ? @"Ready." : (loaded ? @"It started but couldn't find iOS's unsend code: send nano the log." : @"Waiting for the background part.")]];
+}
+- (NSArray *)fixes {
+    return @[@"Restart the Messages service: open Sileo, find Messages26 and tap Reinstall. Installing restarts it (a respring alone doesn't). A userspace reboot from your jailbreak app works too.",
+             @"Make sure it's an iMessage (blue bubble). Green SMS messages can't be unsent, so there's nothing to keep.",
+             @"Your own messages aren't kept, only ones other people unsend to you.",
+             @"Ask them to send and unsend a test message now, with Messages closed or open. Then check Unsent Messages.",
+             @"Still nothing? Tap \"Copy Log\" below and send it to nano."];
+}
+- (NSString *)tableView:(UITableView *)tv titleForHeaderInSection:(NSInteger)s { return @[@"How it works", @"Status", @"Not working?", @""][s]; }
+- (NSString *)tableView:(UITableView *)tv titleForFooterInSection:(NSInteger)s { return s == 1 ? @"Green checks mean that part is working." : nil; }
+- (NSInteger)tableView:(UITableView *)tv numberOfRowsInSection:(NSInteger)s { return s == 0 ? self.steps.count : s == 1 ? self.checks.count : s == 2 ? self.fixes.count : 2; }
+- (UITableViewCell *)tableView:(UITableView *)tv cellForRowAtIndexPath:(NSIndexPath *)ip {
+    UITableViewCell *c = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:nil];
+    c.selectionStyle = UITableViewCellSelectionStyleNone;
+    c.textLabel.numberOfLines = 0; c.detailTextLabel.numberOfLines = 0; c.detailTextLabel.textColor = UIColor.secondaryLabelColor;
+    if (ip.section == 0) {
+        NSArray *r = self.steps[ip.row];
+        c.imageView.image = [UIImage systemImageNamed:r[0]]; c.imageView.tintColor = UIColor.systemRedColor;
+        c.textLabel.text = r[1]; c.textLabel.font = [UIFont systemFontOfSize:16 weight:UIFontWeightSemibold]; c.detailTextLabel.text = r[2];
+    } else if (ip.section == 1) {
+        NSArray *r = self.checks[ip.row]; BOOL ok = [r[0] boolValue];
+        c.imageView.image = [UIImage systemImageNamed:ok ? @"checkmark.circle.fill" : @"xmark.circle.fill"];
+        c.imageView.tintColor = ok ? UIColor.systemGreenColor : UIColor.systemOrangeColor;
+        c.textLabel.text = r[1]; c.textLabel.font = [UIFont systemFontOfSize:16 weight:UIFontWeightSemibold]; c.detailTextLabel.text = r[2];
+    } else if (ip.section == 2) {
+        c.imageView.image = [UIImage systemImageNamed:[NSString stringWithFormat:@"%ld.circle", (long)ip.row + 1]]; c.imageView.tintColor = UIColor.systemBlueColor;
+        c.textLabel.text = self.fixes[ip.row]; c.textLabel.font = [UIFont systemFontOfSize:15];
+    } else {
+        c.selectionStyle = UITableViewCellSelectionStyleDefault;
+        c.textLabel.text = ip.row == 0 ? @"Open Sileo to Reinstall" : @"Copy Log";
+        c.textLabel.textColor = UIColor.systemBlueColor; c.textLabel.textAlignment = NSTextAlignmentCenter;
+    }
+    return c;
+}
+- (void)tableView:(UITableView *)tv didSelectRowAtIndexPath:(NSIndexPath *)ip {
+    [tv deselectRowAtIndexPath:ip animated:YES];
+    if (ip.section != 3) return;
+    if (ip.row == 0) {
+        NSURL *u = [NSURL URLWithString:@"sileo://package/com.nano.messages26"];
+        [[UIApplication sharedApplication] openURL:u options:@{} completionHandler:^(BOOL ok) {
+            if (!ok) [[UIApplication sharedApplication] openURL:[NSURL URLWithString:@"sileo://"] options:@{} completionHandler:nil];
+        }];
+    } else {
+        NSString *l = UnsentLogText();
+        [UIPasteboard generalPasteboard].string = l.length ? l : @"(no log: the background part never ran)";
+        Toast(@"Log copied", @"doc.on.doc.fill");
+    }
+}
+@end
+
 // tells M26Keeper (in imagent) whether to keep unsends
 static void UnsentSyncFlag(void) {
     NSFileManager *fm = [NSFileManager defaultManager];
