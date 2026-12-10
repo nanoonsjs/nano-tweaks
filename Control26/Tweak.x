@@ -4159,6 +4159,7 @@ static BOOL SPan(id self, SEL _cmd, id g) {
     return origSPan(self, _cmd, g);
 }
 static BOOL gScrOn;
+static BOOL gCopiesLight;
 static void StylePocket(void);
 static void (*origOVScroll)(id, SEL, id);
 // 1.4.4: is a page moving (finger, our spring or iOS's glide)? Heavy refreshes wait until it stops, so no frame is late.
@@ -4173,7 +4174,7 @@ static void OVScroll(id self, SEL _cmd, id sv) {
     BOOL heavy = !PagesMoving() && now - lastHeavy > 0.25;
     if (heavy) lastHeavy = now;
     if (heavy && gEditing && !gResizing && !gClosing) { @try { UpdateEditUI(NO); } @catch (__unused id e) {} }
-    if (!gClosing) { @try { if (heavy) StylePocket(); if (heavy || (gEditing && !PagesMoving())) StyleCopies(); ApplyPageVisibility(); if (heavy) PlaceDots(); } @catch (__unused id e) {} }
+    if (!gClosing) { @try { if (heavy) StylePocket(); gCopiesLight = !heavy; StyleCopies(); gCopiesLight = NO; ApplyPageVisibility(); if (heavy) PlaceDots(); } @catch (__unused id e) { gCopiesLight = NO; } }
 }
 static void (*origOVLayout)(id, SEL);
 static void OVLayout(UIViewController *self, SEL _cmd) {
@@ -4751,6 +4752,7 @@ static CGFloat PageOffset(int p);
     ScrollToPageV(p, MAX(-7000, MIN(7000, -vy)), YES);
 }
 @end
+
 static void StyleCopies(void) {
     if (gClosing) { if (gCopyRoot) gCopyRoot.alpha = 0; return; }
     UIView *root = gCCVC.viewIfLoaded, *cv = CollectionView();
@@ -4769,7 +4771,11 @@ static void StyleCopies(void) {
     if (!CGRectEqualToRect(cr.frame, root.bounds)) cr.frame = root.bounds;
     UIView *e = EditRoot(NO);
     if (e && [root.subviews indexOfObject:cr] > [root.subviews indexOfObject:e]) [root insertSubview:cr belowSubview:e];
-    C26Grid gr = GridIn(cv);
+    // 1.4.5: the grid only changes with the layout: remembered for a moment (this runs on every frame of a page move)
+    static C26Grid gcache; static CFTimeInterval gat;
+    CFTimeInterval gnow = CACurrentMediaTime();
+    if (gEditing || !gcache.ok || gnow - gat > 0.3) { gcache = GridIn(cv); gat = gnow; }
+    C26Grid gr = gcache;
     UIView *realConn = nil;
     NSDictionary *mm = ModuleMap();
     for (NSString *k in mm) if (!IsCopy(k) && [k.lowercaseString containsString:@"connectivity"]) realConn = mm[k];
@@ -4792,6 +4798,7 @@ static void StyleCopies(void) {
         if (CGAffineTransformIsIdentity(v.transform)) { if (!CGRectEqualToRect(v.frame, f)) v.frame = f; }
         else { v.bounds = CGRectMake(0, 0, f.size.width, f.size.height); v.center = CGPointMake(CGRectGetMidX(f), CGRectGetMidY(f)); }
         if (gEditing) v.userInteractionEnabled = NO;
+        if (gCopiesLight) continue;   // 1.4.5: while a page moves only the position is updated
         if (conn) { C26BigConn *c = (C26BigConn *)v; c.rows = (int)r.size.height; c.apple = realConn; [c refresh]; }
         else { C26BigPlayer *p = (C26BigPlayer *)v; int md = r.size.height >= 6 ? 6 : (r.size.height >= 4 ? 4 : 2); if (p.mode != md) { p.mode = md; [p setNeedsLayout]; objc_setAssociatedObject(p.play, kLastValue, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC); } [p refresh]; }
     }
