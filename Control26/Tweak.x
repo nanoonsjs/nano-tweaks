@@ -294,6 +294,7 @@ __attribute__((unused)) static void Forward(UIControl *c) {
 
 static NSHashTable *gMediaViews, *gSliders, *gConnButtons;
 static NSTimer *gTimer;
+static CFTimeInterval gExpRoutingAt;   // 1.4.6: Apple's output list is showing on the opened Now Playing page
 static NSString *gMusicDebug = @"-", *gSliderDebug = @"-", *gConnDebug = @"-";
 static void Tick(void);
 static NSString *RouteLabel(void);
@@ -1094,6 +1095,9 @@ static C26PassView *BuildExpandedOverlay(UIView *module) {
 }
 
 static CFTimeInterval gExpSeenAt;
+@class C26BigPlayer;
+static C26BigPlayer *ExpandedPlayer(UIView *o, CGRect f);
+static void ExpandedPlayerRefresh(UIView *bp);
 static void StyleExpanded(UIView *module) {
     if (module.window) gExpSeenAt = CACurrentMediaTime();
     SwitchMode(module, @"expanded");
@@ -1105,6 +1109,33 @@ static void StyleExpanded(UIView *module) {
     if (o.superview != module) o = BuildExpandedOverlay(module);
     [module bringSubviewToFront:o];
     SetFrame(o, module.bounds);
+
+    // 1.4.6: the opened Now Playing page is our own iOS 26 layout on top of Apple's platter
+    // (only here: the small module and the page players keep their own layouts)
+    if (S.height > 300) {
+        UIView *bp = (UIView *)ExpandedPlayer(o, o.bounds);
+        [o viewWithTag:21].hidden = YES; [o viewWithTag:24].hidden = YES;
+        BOOL routing = gExpRoutingAt > 0;
+        if (routing) {
+            // Apple's output list is up: leave Apple's view visible until it goes away
+            BOOL listUp = NO;
+            NSMutableArray *vs = [NSMutableArray array];
+            CollectViews(module, 0, [UIView class], vs);
+            for (UIView *v in vs) {
+                if ([v isDescendantOfView:o] || v.hidden || v.alpha < 0.05) continue;
+                NSString *n = NSStringFromClass([v class]);
+                if (([n containsString:@"Routing"] || [n containsString:@"RouteList"] || [n containsString:@"Picker"]) && v.bounds.size.height > S.height * 0.3) { listUp = YES; break; }
+            }
+            if (listUp || CACurrentMediaTime() - gExpRoutingAt < 1.0) { if (bp.alpha > 0) bp.alpha = 0; gMusicDebug = @"expanded: routing"; return; }
+            gExpRoutingAt = 0;
+            [UIView animateWithDuration:0.25 animations:^{ bp.alpha = 1; }];
+        }
+        for (UIView *v in module.subviews) if (v != o) HideMusic(v);
+        [o bringSubviewToFront:bp];
+        ExpandedPlayerRefresh(bp);
+        gMusicDebug = [NSString stringWithFormat:@"expanded(ios26) %.0fx%.0f np=%@", S.width, S.height, gNPTitle ?: @"(none)"];
+        return;
+    }
 
     // Hide Apple's AirPlay icons (header and row) and the route name ("iPhone").
     NSMutableArray *all = [NSMutableArray array];
@@ -1236,8 +1267,38 @@ static void StyleExpanded(UIView *module) {
                    S.width, S.height, volume ? NSStringFromClass([volume class]) : @"none", (unsigned long)tr.count, gNPLiked ?: @"?"];
 }
 
+// 1.4.6: the opened Now Playing page's size, iOS 26 proportions (about 80% of the screen width, 66% of its height)
+static double (*origPrefH)(id, SEL);
+static double (*origPrefW)(id, SEL);
+static double C26PrefH(id self, SEL _cmd) {
+    double o = origPrefH ? origPrefH(self, _cmd) : 0;
+    if (!gEnabled || !gMusic) return o;
+    CGSize sc = UIScreen.mainScreen.bounds.size; CGFloat H = MAX(sc.width, sc.height), W = MIN(sc.width, sc.height);
+    return MIN(H * 0.663, (W * 0.804) * 565.0 / 316.0);
+}
+static double C26PrefW(id self, SEL _cmd) {
+    double o = origPrefW ? origPrefW(self, _cmd) : 0;
+    if (!gEnabled || !gMusic) return o;
+    CGSize sc = UIScreen.mainScreen.bounds.size; CGFloat W = MIN(sc.width, sc.height);
+    return round(W * 0.804);
+}
+static void HookExpandedSize(UIView *module) {
+    static BOOL done; if (done) return;
+    for (UIResponder *r = module.nextResponder; r; r = r.nextResponder) {
+        if (![r isKindOfClass:[UIViewController class]]) continue;
+        Class C = [r class];
+        SEL h = NSSelectorFromString(@"preferredExpandedContentHeight"), w = NSSelectorFromString(@"preferredExpandedContentWidth");
+        if (!class_getInstanceMethod(C, h)) continue;
+        if ([NSStringFromClass(C) containsString:@"ContainerViewController"]) break;   // only the music content itself
+        done = YES;
+        MSHookMessageEx(C, h, (IMP)C26PrefH, (IMP *)&origPrefH);
+        if (class_getInstanceMethod(C, w)) MSHookMessageEx(C, w, (IMP)C26PrefW, (IMP *)&origPrefW);
+        return;
+    }
+}
 static void StyleModule(UIView *module) {
     CGSize S = module.bounds.size;
+    @try { HookExpandedSize(module); } @catch (__unused id e) {}
     // Compact (square) module only; the expanded one is left alone.
     if (S.width < 120 || S.width > 240 || fabs(S.width - S.height) > 40) { StyleExpanded(module); return; }
     SwitchMode(module, @"compact");
@@ -4389,6 +4450,7 @@ static void SeekTo(double t) {
 @property (nonatomic, strong) AVRoutePickerView *route;
 @property (nonatomic, strong) UIView *airCap;
 @property (nonatomic) BOOL idle;   // 1.4.0: nothing playing: no fake artwork / "Not Playing", just the controls
+@property (nonatomic) BOOL expandedStyle;   // 1.4.6: the opened (expanded) Now Playing page only
 @property (nonatomic) int mode;   // 2: strip, 4: player, 6+: big artwork
 @end
 @implementation C26BigPlayer
@@ -4470,6 +4532,12 @@ static void SeekTo(double t) {
 - (void)routeUp:(UIButton *)b { HoldModulePress(b, NO); }
 - (void)routeTap:(UIButton *)b {
     HoldModulePress(b, NO);
+    if (_expandedStyle) {
+        // the opened page: Apple's own output list shows in place of ours until it closes
+        gExpRoutingAt = CACurrentMediaTime();
+        [UIView animateWithDuration:0.2 animations:^{ self.alpha = 0; }];
+        RestoreMusic();
+    }
     UIView *m = self.superview;
     while (m && ![ModuleMap().allValues containsObject:m]) m = m.superview;
     if (m && !IsCopy([[ModuleMap() allKeysForObject:m] firstObject])) { if (OpenAppleRoutes(m)) return; }
@@ -4478,8 +4546,56 @@ static void SeekTo(double t) {
     CollectViews(_route, 0, [UIButton class], btns);
     [(UIButton *)btns.firstObject sendActionsForControlEvents:UIControlEventTouchUpInside];
 }
+// 1.4.6: the opened Now Playing page, measured off the iOS 26 one (all in units of a 316pt wide card,
+// scaled to the width it really has, so it fits a 13 Pro Max the same way)
+- (void)layoutExpanded {
+    CGSize S = self.bounds.size;
+    CGFloat k = S.width / 316.0;
+    _card.hidden = YES;   // Apple's own platter is the glass behind it
+    BOOL idle = _idle;
+    for (UIView *v in @[_art, _title, _artist, _progress, _elapsed, _remain]) { v.hidden = NO; v.alpha = idle ? 0 : 1; v.userInteractionEnabled = !idle; }
+    _volume.hidden = _volLo.hidden = _volHi.hidden = _star.hidden = _airCap.hidden = NO;
+    CGFloat pad = round(24 * k), a = S.width - pad * 2;
+    _art.frame = CGRectMake(pad, round(24 * k), a, a); _art.layer.cornerRadius = round(10 * k);
+    UIFont *tf = [UIFont systemFontOfSize:round(17 * k) weight:UIFontWeightSemibold], *af = [UIFont systemFontOfSize:round(17 * k) weight:UIFontWeightRegular];
+    if (![_title.font isEqual:tf]) _title.font = tf;
+    if (![_artist.font isEqual:af]) _artist.font = af;
+    _title.frame = CGRectMake(pad, round(323 * k - tf.lineHeight / 2), a, ceil(tf.lineHeight));
+    _artist.frame = CGRectMake(pad, round(341 * k - af.lineHeight / 2), a, ceil(af.lineHeight));
+    // row 1: full-width progress bar; row 2: elapsed left, remaining right (under it)
+    _progress.frame = CGRectMake(pad, round(371 * k) - 8, a, 16);
+    UIFont *mf = [UIFont monospacedDigitSystemFontOfSize:round(13 * k) weight:UIFontWeightMedium];
+    _elapsed.font = mf; _remain.font = mf;
+    _elapsed.frame = CGRectMake(pad, round(390 * k) - 9, 90, 18); _remain.frame = CGRectMake(S.width - pad - 90, round(390 * k) - 9, 90, 18);
+    // star, previous, play / pause, next: centers 57pt apart, play centered
+    CGFloat cy = round(430 * k), cx = S.width / 2, g = round(57 * k);
+    CGFloat pw = round(64 * k), bw = round(50 * k);
+    _play.frame = CGRectMake(cx - pw / 2, cy - pw / 2, pw, pw);
+    _prev.frame = CGRectMake(cx - g - bw / 2, cy - bw / 2, bw, bw);
+    _next.frame = CGRectMake(cx + g - bw / 2, cy - bw / 2, bw, bw);
+    _star.frame = CGRectMake(cx - 2 * g - 22, cy - 22, 44, 44);
+    // volume
+    CGFloat vy = round(489 * k);
+    _volLo.frame = CGRectMake(round(30 * k) - 7, vy - 8, 15, 16);
+    _volume.frame = CGRectMake(round(49 * k), vy - 8, round(210 * k), 16);
+    _volHi.frame = CGRectMake(round(281 * k) - 12, vy - 8, 24, 16);
+    // output pill: compact, sized to the device name
+    UILabel *al = (UILabel *)[_airCap viewWithTag:2];
+    { NSString *rl = RouteLabel(); if (![al.text isEqualToString:rl]) al.text = rl; SetRouteGlyph((UIImageView *)[_airCap viewWithTag:1], round(13 * k)); }
+    UIFont *pf = [UIFont systemFontOfSize:round(15 * k) weight:UIFontWeightMedium];
+    if (![al.font isEqual:pf]) al.font = pf;
+    CGFloat tw = ceil([al.text ?: @"" sizeWithAttributes:@{NSFontAttributeName: pf}].width);
+    CGFloat ch = round(32 * k), iw = round(17 * k), cw = MIN(a, 14 + iw + 7 + tw + 16);
+    _airCap.frame = CGRectMake(round((S.width - cw) / 2), round(526 * k - ch / 2), cw, ch); _airCap.layer.cornerRadius = ch / 2;
+    [_airCap viewWithTag:1].frame = CGRectMake(14, (ch - 16) / 2, iw, 16);
+    al.frame = CGRectMake(14 + iw + 7, 0, tw + 2, ch);
+    _route.frame = _airCap.frame; _route.alpha = 0.02;
+    [self viewWithTag:92].hidden = YES;
+    [self viewWithTag:91].frame = _airCap.frame; [self bringSubviewToFront:[self viewWithTag:91]];
+}
 - (void)layoutSubviews {
     [super layoutSubviews];
+    if (_expandedStyle) { [self layoutExpanded]; return; }
     CGSize S = self.bounds.size;
     _card.frame = self.bounds; _card.layer.borderWidth = gStyle18 ? 0 : 1;
     _card.layer.cornerRadius = MIN(40, MIN(S.width, S.height) * 0.22);
@@ -4601,6 +4717,18 @@ static void SeekTo(double t) {
     if (!_volume.dragging) [_volume setLiveValue:GetVolume()];
 }
 @end
+
+static C26BigPlayer *ExpandedPlayer(UIView *o, CGRect f) {
+    C26BigPlayer *bp = (C26BigPlayer *)[o viewWithTag:28];
+    if (![bp isKindOfClass:[C26BigPlayer class]]) {
+        bp = [[C26BigPlayer alloc] initWithFrame:f];
+        bp.tag = 28; bp.mode = 6; bp.expandedStyle = YES;
+        [o addSubview:bp];
+    }
+    if (!CGRectEqualToRect(bp.frame, f)) { bp.frame = f; [bp setNeedsLayout]; }
+    return bp;
+}
+static void ExpandedPlayerRefresh(UIView *bp) { if ([bp isKindOfClass:[C26BigPlayer class]]) [(C26BigPlayer *)bp refresh]; }
 
 // The big connectivity block: Apple's expanded cards, laid out for the size it has
 @interface C26BigConn : UIView
