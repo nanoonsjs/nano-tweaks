@@ -4429,7 +4429,7 @@ static void SeekTo(double t) {
 - (void)setLiveValue:(float)v {
     if (_dragging || CACurrentMediaTime() < _hold || !isfinite(v)) return;
     v = MAX(0, MIN(1, v));
-    if (fabsf(v - _value) < 0.003) return;
+    if (fabsf(v - _value) < 0.0004) return;   // 1.4.9: fine steps so a playing song's bar glides
     _value = v;
     [CATransaction begin]; [CATransaction setDisableActions:YES];
     CGFloat fw = _track.bounds.size.width * _value;
@@ -4484,6 +4484,7 @@ static void SeekTo(double t) {
 @end
 
 // The big player (4x2 up to a whole page), drawn like iOS 26
+static void WarmMusicPlayer(void);
 // 1.4.8: "nothing playing" suggestions for the big music page player, like iOS 26: the albums you played
 // most recently from your library (real ones, newest first; nothing shown when there are none)
 static NSArray *gSuggest;            // @{@"title", @"sub", @"img", @"col"}
@@ -4559,7 +4560,8 @@ static void PlaySuggestion(NSUInteger i) {
 @property (nonatomic, strong) AVRoutePickerView *route;
 @property (nonatomic, strong) UIView *airCap;
 @property (nonatomic) BOOL idle;   // 1.4.0: nothing playing: no fake artwork / "Not Playing", just the controls
-@property (nonatomic) BOOL expandedStyle;   // 1.4.6: the opened (expanded) Now Playing page only
+@property (nonatomic) BOOL expandedStyle;
+@property (nonatomic, strong) CADisplayLink *progLink;   // 1.4.9: moves the song bar every frame while playing   // 1.4.6: the opened (expanded) Now Playing page only
 @property (nonatomic) int mode;   // 2: strip, 4: player, 6+: big artwork
 @end
 @implementation C26BigPlayer
@@ -4657,6 +4659,24 @@ static void PlaySuggestion(NSUInteger i) {
 }
 // 1.4.6: the opened Now Playing page, measured off the iOS 26 one (all in units of a 316pt wide card,
 // scaled to the width it really has, so it fits a 13 Pro Max the same way)
+- (void)progTick:(CADisplayLink *)d {
+    if (!self.window || !gIsPlaying || _idle || gNPDuration <= 0) { [d invalidate]; if (_progLink == d) _progLink = nil; return; }
+    if (_progress.dragging) return;
+    double e = NowElapsed();
+    [_progress setLiveValue:e / gNPDuration];
+    NSString *et = TimeText(e), *rt = [@"-" stringByAppendingString:TimeText(gNPDuration - e)];
+    if (![_elapsed.text isEqualToString:et]) _elapsed.text = et;
+    if (![_remain.text isEqualToString:rt]) _remain.text = rt;
+}
+- (void)ensureProgLink {
+    BOOL want = self.window && gIsPlaying && !_idle && gNPDuration > 0 && _mode >= 4;
+    if (want && !_progLink) {
+        _progLink = [CADisplayLink displayLinkWithTarget:self selector:@selector(progTick:)];
+        _progLink.preferredFramesPerSecond = 30;
+        [_progLink addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
+    } else if (!want && _progLink) { [_progLink invalidate]; _progLink = nil; }
+}
+- (void)didMoveToWindow { [super didMoveToWindow]; [self ensureProgLink]; }
 - (void)hideSuggest {
     UIView *sc = [self viewWithTag:93], *np = [self viewWithTag:94];
     if (sc && !sc.hidden) sc.hidden = YES;
@@ -4958,6 +4978,7 @@ static void PlaySuggestion(NSUInteger i) {
         _remain.text = gNPDuration > 0 ? [@"-" stringByAppendingString:TimeText(gNPDuration - e)] : @"--:--";
     }
     if (!_volume.dragging) [_volume setLiveValue:GetVolume()];
+    [self ensureProgLink];
 }
 @end
 
