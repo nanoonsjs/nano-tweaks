@@ -4339,6 +4339,22 @@ static id BeginPresent(id self, SEL _cmd, BOOL animated, BOOL interactive) {
     gPresentedOnce = YES;
     gClosing = NO;
     if (alreadyUp) return origBeginPresent(self, _cmd, animated, interactive);
+    // 1.5.1: Reachability: put the screen back up before Control Center comes in, and keep Control Center's
+    // window out of Reachability's shift, so nothing of ours lands half a screen down
+    @try {
+        Class RM = NSClassFromString(@"SBReachabilityManager");
+        id rm = [RM respondsToSelector:@selector(sharedInstance)] ? [RM performSelector:@selector(sharedInstance)] : nil;
+        if (rm) {
+            UIWindow *w = vc.isViewLoaded ? vc.view.window : nil;
+            SEL ig = NSSelectorFromString(@"ignoreWindowForReachability:");
+            if (w && [rm respondsToSelector:ig]) {
+                static NSHashTable *done; if (!done) done = [NSHashTable weakObjectsHashTable];
+                if (![done containsObject:w]) { [done addObject:w]; ((void (*)(id, SEL, id))objc_msgSend)(rm, ig, w); }
+            }
+            BOOL active = NO; @try { active = [[rm valueForKey:@"reachabilityModeActive"] boolValue]; } @catch (__unused id e) {}
+            if (active && [rm respondsToSelector:NSSelectorFromString(@"deactivateReachability")]) ((void (*)(id, SEL))objc_msgSend)(rm, NSSelectorFromString(@"deactivateReachability"));
+        }
+    } @catch (__unused id e) {}
     @try { if (gEditing) ExitEdit(NO); } @catch (__unused id e) {}
     HideOurModules(NO);
     id r = origBeginPresent(self, _cmd, animated, interactive);
