@@ -463,7 +463,8 @@ static BOOL gRename = YES, gRound = YES, gDebug = NO, gSwipe = YES;
 static BOOL gPillHoldPref, gWavePref, gTapOpenPref = YES, gLandscapePref, gLibMiniPref, gSplashPref, gLSArtLyricsPref, gLSHideHomePref, gLSReverseSwipePref, gSmoothLyricsPref, gKaraokePref = YES, gLyricsDepthPref = YES;
 static BOOL OnLibraryTab(void);   // read into the extras (Extras.h) below
 static BOOL gCollapse = YES, gCollapsed = NO;
-static CGFloat gPillDrop = 0;   // 1.18: lower the pill (expanded, above the tab bar) by this many points
+static CGFloat gPillDrop = 0;
+static CGFloat gPillWidth = 0;   // 1.19: 0 = MusicPill's size, 100 = full width like stock iOS 26   // 1.18: lower the pill (expanded, above the tab bar) by this many points
 static NSString *gSwipeDebug = @"-";
 static __weak UIScrollView *gArtistCV;
 static void ApplyAboutHide(UIScrollView *sv);
@@ -648,6 +649,8 @@ static void LoadPrefs(void) {
     gUpNextSecs = 10;
     { id v = file[@"pilldrop"]; if (!v) { CFPropertyListRef cf = CFPreferencesCopyAppValue(CFSTR("pilldrop"), DOM); if (cf) v = (__bridge_transfer id)cf; }
       gPillDrop = [v respondsToSelector:@selector(doubleValue)] ? MAX(0, MIN(20, round([v doubleValue]))) : 0; }
+    { id v = file[@"pillwidth"]; if (!v) { CFPropertyListRef cf = CFPreferencesCopyAppValue(CFSTR("pillwidth"), DOM); if (cf) v = (__bridge_transfer id)cf; }
+      gPillWidth = [v respondsToSelector:@selector(doubleValue)] ? MAX(0, MIN(100, round([v doubleValue]))) : 0; }
     { id v = file[@"upnextsecs"]; if (!v) { CFPropertyListRef cf = CFPreferencesCopyAppValue(CFSTR("upnextsecs"), DOM); if (cf) v = (__bridge_transfer id)cf; }
       if ([v respondsToSelector:@selector(doubleValue)]) gUpNextSecs = MAX(5, MIN(20, round([v doubleValue]))); }
     [[NSUserDefaults standardUserDefaults] removeObjectForKey:@"mp.motionCovers"];
@@ -1292,7 +1295,11 @@ static CGAffineTransform PillTransform(UIView *m) {
     // keeps the same small gap above the tab bar instead of floating up.
     CGFloat ty = 4.5 + H * (1 - s) / 2;   // 1.6.3: 6pt lower again, closer to the tab bar
     ty += gPillDrop;   // 1.18: Lower Pill setting (Music's own bar moves with it, so taps still land)
-    return CGAffineTransformScale(CGAffineTransformMakeTranslation(0, ty), s, s);
+    // 1.19: Pill Width setting: only the width grows (our pill draws itself at its new size; Music's own bar,
+    // hidden underneath, just stretches so taps still land everywhere on it)
+    CGFloat sx = s;
+    if (gPillWidth > 0) { CGFloat full = OnLibraryTab() ? 0.98 : 1.0; sx = s + (full - s) * (gPillWidth / 100.0); }
+    return CGAffineTransformScale(CGAffineTransformMakeTranslation(0, ty), sx, s);
 }
 
 // force: the bar is settled (no animation running, full player closed), so put
@@ -2501,7 +2508,7 @@ static CGRect LockedPillRect(CGRect live, UIView *host, UIView *mini) {
     CGFloat HW = host.bounds.size.width, HH = host.bounds.size.height;
     if (HW < 100 || HH < 100) return live;
     if (!gPillLocks) gPillLocks = [NSMutableDictionary dictionary];
-    NSString *key = [NSString stringWithFormat:@"%.0fx%.0f-%d-d%.0f", HW, HH, (int)OnLibraryTab(), gPillDrop];
+    NSString *key = [NSString stringWithFormat:@"%.0fx%.0f-%d-d%.0f-w%.0f", HW, HH, (int)OnLibraryTab(), gPillDrop, gPillWidth];
     NSValue *v = gPillLocks[key];
     if (v) {
         CGRect L = v.CGRectValue;   // x = left, y = gap to the bottom, w, h
