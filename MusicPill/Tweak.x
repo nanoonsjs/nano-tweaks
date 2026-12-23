@@ -1298,7 +1298,7 @@ static CGAffineTransform PillTransform(UIView *m) {
     // 1.19: Pill Width setting: only the width grows (our pill draws itself at its new size; Music's own bar,
     // hidden underneath, just stretches so taps still land everywhere on it)
     CGFloat sx = s;
-    if (gPillWidth > 0) { CGFloat full = OnLibraryTab() ? 0.98 : 1.0; sx = s + (full - s) * (gPillWidth / 100.0); }
+    if (gPillWidth > 0) { CGFloat full = OnLibraryTab() ? 0.98 : 1.0; sx = s + (full - s) * 0.45 * (gPillWidth / 100.0); }   // 1.19.1: 100 = the stock iOS 26 width (old 45)
     return CGAffineTransformScale(CGAffineTransformMakeTranslation(0, ty), sx, s);
 }
 

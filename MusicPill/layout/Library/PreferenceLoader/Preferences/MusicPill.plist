@@ -113,7 +113,7 @@
 			<key>label</key>
 			<string>Pill Width</string>
 			<key>footerText</key>
-			<string>Makes the Now Playing pill wider. 0 is MusicPill's size, 100 is full width like stock iOS 26.</string>
+			<string>Makes the Now Playing pill wider. 0 is MusicPill's size, 100 is the stock iOS 26 width.</string>
 		</dict>
 		<dict>
 			<key>PostNotification</key>
