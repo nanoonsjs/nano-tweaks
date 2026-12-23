@@ -55,8 +55,9 @@ static UIView *XGrowFromPill(UIView *pill, CGRect to, UIView *content, UIView **
         content.center = CGPointMake(to.size.width / 2, to.size.height / 2);
         content.transform = CGAffineTransformIdentity;
     } completion:nil];
-    [UIView animateWithDuration:0.1 animations:^{ snap.alpha = 0; }];
-    [UIView animateWithDuration:0.16 delay:0.03 options:UIViewAnimationOptionCurveEaseOut animations:^{ content.alpha = 1; } completion:nil];
+    // 1.19.2: the pill's picture and the contents cross over (no dark empty frame in between: that flashed)
+    [UIView animateWithDuration:0.2 delay:0.05 options:UIViewAnimationOptionCurveEaseIn animations:^{ snap.alpha = 0; } completion:nil];
+    [UIView animateWithDuration:0.18 delay:0 options:UIViewAnimationOptionCurveEaseOut animations:^{ content.alpha = 1; } completion:nil];
     if (outShape) *outShape = shape;
     return holder;
 }
@@ -84,7 +85,7 @@ static void XShrinkToPill(UIView *holder, UIView *shape, UIView *content, UIView
         shape.frame = to;
         content.center = CGPointMake(to.size.width / 2, to.size.height / 2);
     } completion:^(__unused BOOL f) { [holder removeFromSuperview]; }];
-    [UIView animateWithDuration:0.14 delay:0.1 options:UIViewAnimationOptionCurveEaseOut animations:^{ snap.alpha = 1; } completion:nil];
+    [UIView animateWithDuration:0.16 delay:0 options:UIViewAnimationOptionCurveEaseOut animations:^{ snap.alpha = 1; } completion:nil];
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ [holder removeFromSuperview]; });
 }
 // the size an expanded pill gets: from the pill's bottom, at least a comfortable width, on screen
@@ -230,9 +231,9 @@ static void AddPeek(UIView *v) {
 
 #pragma mark - song change splash
 
-@interface MPSplash : NSObject
+@interface MPSplash : NSObject <UIGestureRecognizerDelegate>
 + (instancetype)shared;
-- (void)show;
+- (BOOL)show;   // 1.19.2: NO = not now (try again in a moment)
 @end
 @implementation MPSplash {
     UIView *_holder, *_shape, *_content; __weak UIView *_pill;
@@ -241,6 +242,17 @@ static void AddPeek(UIView *v) {
     BOOL _compact;                 // the pill is minimized: the bubble version
     UIImageView *_art; CAGradientLayer *_glow; UIImage *_shownArt;
     UILabel *_kicker; MPWave *_wave; int _shownPlaying;   // 1.4.8: follows play / pause
+    BOOL _held;                    // 1.19.2: a finger is on it: it stays, and it doesn't move
+}
+// 1.19.2: is the pill in the middle of moving or resizing (not just its glow / wave)?
+static BOOL XPillMoving(UIView *v) {
+    for (NSString *k in v.layer.animationKeys) {
+        if ([k hasPrefix:@"mp.gulp"]) continue;
+        CAAnimation *a = [v.layer animationForKey:k];
+        NSString *kp = [a isKindOfClass:[CAPropertyAnimation class]] ? ((CAPropertyAnimation *)a).keyPath : nil;
+        if (!kp || [kp hasPrefix:@"transform"] || [kp hasPrefix:@"position"] || [kp hasPrefix:@"bounds"]) return YES;
+    }
+    return NO;
 }
 // minimized pill: a floating bubble above the bar, centered on the screen
 static CGRect XSplashBubbleRect(CGRect pr) {
@@ -249,10 +261,16 @@ static CGRect XSplashBubbleRect(CGRect pr) {
 }
 + (instancetype)shared { static MPSplash *s; static dispatch_once_t o; dispatch_once(&o, ^{ s = [MPSplash new]; }); return s; }
 - (BOOL)up { return _holder.superview != nil; }
-- (void)show {
+- (BOOL)show {
+    // 1.19.2: never on the minimized pill (it was buggy there), and not while the pill is still
+    // minimizing / expanding or moving: it waits until the pill has settled
+    if (gCollapsed || [self up]) return YES;
+    if (CACurrentMediaTime() - gCollapseChangedAt < 0.8) return NO;
     UIView *pill = nil; CGRect pr = XPillOnScreen(&pill);
-    if (!pill || pr.size.width < 30 || XPillBusy() || [self up]) return;
-    if (gCollapsed) { [self showBubble:pill rect:pr]; return; }
+    if (!pill || pr.size.width < 30 || XPillBusy()) return NO;
+    UIView *mini = gLastTabBar ? MPWeakGet(gLastTabBar, kMini) : nil;
+    if (XPillMoving(pill) || (mini && XPillMoving(mini))) return NO;
+    _held = NO;
     _compact = NO;
     _H = 112;
     CGRect to = XExpandRect(pr, _H); CGFloat W = to.size.width;
@@ -284,11 +302,16 @@ static CGRect XSplashBubbleRect(CGRect pr) {
     }
     UIView *shape = nil;
     UIView *h = XGrowFromPill(pill, to, c, &shape);
-    if (!h) return;
+    if (!h) return YES;
     _holder = h; _shape = shape; _content = c; _pill = pill; _lastPill = pr;
     // tap it to open the player
     h.userInteractionEnabled = YES; shape.userInteractionEnabled = YES;
-    [shape addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(tapped)]];
+    UITapGestureRecognizer *tapR = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(tapped)];
+    [shape addGestureRecognizer:tapR];
+    // 1.19.2: finger on it: it gently presses in and stays open (it used to keep moving / go away under the finger)
+    UILongPressGestureRecognizer *press = [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(pressed:)];
+    press.minimumPressDuration = 0; press.cancelsTouchesInView = NO; press.delegate = self;
+    [shape addGestureRecognizer:press];
     UIView *pass = [[UIView alloc] initWithFrame:h.bounds]; (void)pass;
     CAKeyframeAnimation *pop = [CAKeyframeAnimation animationWithKeyPath:@"transform.scale"];
     pop.values = @[@0.7, @1.08, @0.97, @1]; pop.keyTimes = @[@0, @0.45, @0.75, @1]; pop.duration = 0.5; pop.beginTime = CACurrentMediaTime() + 0.08;
@@ -298,8 +321,24 @@ static CGRect XSplashBubbleRect(CGRect pr) {
     [_link invalidate];
     _link = [CADisplayLink displayLinkWithTarget:self selector:@selector(follow)];
     [_link addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
+    [self hideLater:2.6];
+    return YES;
+}
+- (void)hideLater:(NSTimeInterval)t {
     NSUInteger g = ++_gen;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.6 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ if (self->_gen == g) [self hide]; });
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(t * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ if (self->_gen == g && !self->_held) [self hide]; });
+}
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)a shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)b { return YES; }
+- (void)pressed:(UILongPressGestureRecognizer *)g {
+    UIView *s = _shape; if (!s) return;
+    if (g.state == UIGestureRecognizerStateBegan) {
+        _held = YES; _gen++;   // no going away while held
+        [UIView animateWithDuration:0.18 delay:0 options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction animations:^{ s.transform = CGAffineTransformMakeScale(0.97, 0.97); } completion:nil];
+    } else if (g.state == UIGestureRecognizerStateEnded || g.state == UIGestureRecognizerStateCancelled || g.state == UIGestureRecognizerStateFailed) {
+        _held = NO;
+        [UIView animateWithDuration:0.4 delay:0 usingSpringWithDamping:0.7 initialSpringVelocity:0 options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction animations:^{ s.transform = CGAffineTransformIdentity; } completion:nil];
+        if (_holder.superview) [self hideLater:1.4];
+    }
 }
 // 1.4.6: minimized pill: a bubble lifts off the little pill, floats up and opens wide above the bar;
 // the cover spins in, the words slide up. Going away it does the same backwards and drops back in.
@@ -402,7 +441,10 @@ static CGRect XSplashBubbleRect(CGRect pr) {
     [self updatePlaying];
     if (_compact != gCollapsed) { [self hide]; return; }   // the pill changed mode: this splash's shape no longer fits
     if (pill != _pill) _pill = pill;
-    if (fabs(CGRectGetMaxY(pr) - CGRectGetMaxY(_lastPill)) < 0.5 && fabs(CGRectGetMidX(pr) - CGRectGetMidX(_lastPill)) < 0.5 && fabs(pr.size.width - _lastPill.size.width) < 0.5) return;
+    if (_held) return;   // 1.19.2: never slide around under a finger (that was the flashing)
+    // 1.19.2: only follow real moves, not the pill's little press / bounce animations
+    if (XPillMoving(pill)) return;
+    if (fabs(CGRectGetMaxY(pr) - CGRectGetMaxY(_lastPill)) < 2 && fabs(CGRectGetMidX(pr) - CGRectGetMidX(_lastPill)) < 2 && fabs(pr.size.width - _lastPill.size.width) < 2) return;
     _lastPill = pr;
     CGRect to = _compact ? XSplashBubbleRect(pr) : XExpandRect(pr, _H);
     UIView *shape = _shape, *c = _content;
@@ -417,7 +459,7 @@ static CGRect XSplashBubbleRect(CGRect pr) {
     if (mini) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ OpenPlayer(mini); });
 }
 - (void)hide {
-    _gen++;
+    _gen++; _held = NO;
     [_link invalidate]; _link = nil;
     UIView *h = _holder, *s = _shape, *c = _content, *p = _pill;
     _holder = nil; _shape = nil; _content = nil; _art = nil; _glow = nil; _kicker = nil; _wave = nil;
@@ -473,7 +515,8 @@ static void SplashTick(void) {
     if ([[MPSplash shared] up] && waited < 0.3) return;   // the old one is still going away
     if (artIn || waited > 0.25) {
         gSplashChangedAt = 0;
-        [[MPSplash shared] show];
+        // 1.19.2: not now (the pill is still settling): keep trying for a moment instead of dropping it
+        if (![[MPSplash shared] show] && waited < 2.0) gSplashChangedAt = CACurrentMediaTime() - waited;
     }
 }
 // MediaRemote tells us the moment the song changes; ask for the new info and check quickly a few times

@@ -463,6 +463,7 @@ static BOOL gRename = YES, gRound = YES, gDebug = NO, gSwipe = YES;
 static BOOL gPillHoldPref, gWavePref, gTapOpenPref = YES, gLandscapePref, gLibMiniPref, gSplashPref, gLSArtLyricsPref, gLSHideHomePref, gLSReverseSwipePref, gSmoothLyricsPref, gKaraokePref = YES, gLyricsDepthPref = YES;
 static BOOL OnLibraryTab(void);   // read into the extras (Extras.h) below
 static BOOL gCollapse = YES, gCollapsed = NO;
+static CFTimeInterval gCollapseChangedAt;   // 1.19.2: the pill just minimized / expanded (the splash waits)
 static CGFloat gPillDrop = 0;
 static CGFloat gPillWidth = 0;   // 1.19: 0 = MusicPill's size, 100 = full width like stock iOS 26   // 1.18: lower the pill (expanded, above the tab bar) by this many points
 static NSString *gSwipeDebug = @"-";
@@ -2300,6 +2301,7 @@ static void SetCollapsed(BOOL collapse, BOOL animated) {
     BOOL onSearch = IsSearchItem(tb, tb.selectedItem);
     si.tintColor = onSearch ? (tb.tintColor ?: UIColor.systemPinkColor) : GlassIcon();
     if (onSearch) ti.tintColor = GlassIcon();
+    if (gCollapsed != collapse) gCollapseChangedAt = CACurrentMediaTime();
     gCollapsed = collapse;
     UIViewAnimationOptions o = UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState;
     // Liquid squish: stretch along the motion, then settle with a little wobble.
