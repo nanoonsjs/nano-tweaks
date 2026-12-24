@@ -669,6 +669,7 @@ static CGFloat XStep(CGFloat a, CGFloat b, CGFloat x) { x = MAX(0, MIN(1, (x - a
     __weak UIView *_pill;
     CADisplayLink *_link; CFTimeInterval _lastT;
     CGFloat _prog, _vel, _goal, _zeta;   // 0 = open island, 1 = the pill: one spring, every frame
+    BOOL _carry;                          // 1.19.3: let go while dragging down: it keeps going at your finger's speed
     CGRect _P;                            // where it closes to, fixed for the whole move
     UIView *_insightsC; CGRect _insightsTo;   // kept while the Sleep Timer is showing, for Back
     CGRect _from, _to;
@@ -898,7 +899,7 @@ static CGFloat XLerp(CGFloat a, CGFloat b, CGFloat t) { return a + (b - a) * t; 
 - (void)pullDown:(UIPanGestureRecognizer *)g {
     if (self.tag == 0x4D50) return;
     if (g.state == UIGestureRecognizerStateBegan) {
-        [_link invalidate]; _link = nil;
+        [_link invalidate]; _link = nil; _carry = NO;
         [self beginMove];
     }
     CGFloat span = MAX(1, CGRectGetMinY(_P) - CGRectGetMinY(_to));
@@ -906,9 +907,16 @@ static CGFloat XLerp(CGFloat a, CGFloat b, CGFloat t) { return a + (b - a) * t; 
     CGFloat pr = dy / span; if (pr > 1) pr = 1 + (1 - 1 / ((pr - 1) * 2.2 + 1)) * 0.06;   // rubber band past the pill
     if (g.state == UIGestureRecognizerStateBegan || g.state == UIGestureRecognizerStateChanged) { _prog = pr; [self show:pr]; return; }
     CGFloat vy = [g velocityInView:self].y;
-    if (g.state == UIGestureRecognizerStateEnded && (_prog > 0.28 || vy > 600)) { [self collapseWithVelocity:vy]; return; }
+    if (g.state == UIGestureRecognizerStateEnded && (_prog > 0.28 || vy > 600)) {
+        // 1.19.3: it closes at the same speed you were dragging (a slow drag still finishes within 0.4s)
+        CGFloat rest = MAX(0.02, 1 - _prog);
+        _vel = MAX(rest / 0.4, MIN(10, MAX(0, vy) / span));
+        _carry = YES;
+        [self collapseWithVelocity:-1];
+        return;
+    }
     // not far enough: back up, on the same spring
-    _vel = -fabs(vy) / span * 0.5; _goal = 0; _zeta = 0.84;
+    _vel = -fabs(vy) / span * 0.5; _goal = 0; _zeta = 0.84; _carry = NO;
     [self runSpring];
 }
 - (void)runSpring {
@@ -926,6 +934,13 @@ static CGFloat XLerp(CGFloat a, CGFloat b, CGFloat t) { return a + (b - a) * t; 
     double w = 2 * M_PI / (_goal >= 1 ? 0.5 : 0.32), k = w * w, c = 2 * _zeta * w;   // 1.7.18: closing is slower
     int n = MAX(1, (int)ceil(dt / (1.0 / 240)));
     double h = dt / n;
+    if (_carry && _goal >= 1) {
+        // 1.19.3: straight on at the finger's speed, no spring slowing it down
+        _prog = MIN(1, _prog + _vel * dt);
+        [self show:_prog];
+        if (_prog >= 0.985) [self landed];
+        return;
+    }
     for (int i = 0; i < n; i++) { double a = -k * (_prog - _goal) - c * _vel; _vel += a * h; _prog += _vel * h; }
     [self show:_prog];
     // 1.7.18: it's a drop the moment it gets there: hand over at once, no waiting for the spring to settle
@@ -1037,7 +1052,7 @@ static CGFloat XLerp(CGFloat a, CGFloat b, CGFloat t) { return a + (b - a) * t; 
         _prog = MAX(0, (CGRectGetMinY(cur) - CGRectGetMinY(_to)) / span);
     } else if (!moving) _prog = 0;
     CGFloat span = MAX(1, CGRectGetMinY(_P) - CGRectGetMinY(_to));
-    _vel = vy > 0 ? MIN(6, vy / span) : (moving ? _vel : 0);
+    if (vy >= 0) { _carry = NO; _vel = vy > 0 ? MIN(6, vy / span) : (moving ? _vel : 0); }   // vy < 0: pullDown already set the speed
     _goal = 1; _zeta = 0.9;
     [self runSpring];
     // safety: always gone, pill always there
