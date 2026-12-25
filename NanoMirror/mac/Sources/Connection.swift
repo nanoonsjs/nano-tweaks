@@ -34,6 +34,7 @@ protocol PhoneConnectionDelegate: AnyObject {
     func phone(_ c: PhoneConnection, file name: String, data: Data)
     func phone(_ c: PhoneConnection, note kind: String, ok: Bool, text: String)
     func phoneDisconnected(_ c: PhoneConnection, error: String?)
+    func phone(_ c: PhoneConnection, status: String)
 }
 
 /// This Mac's id and the keys each iPhone handed out when you tapped Allow.
@@ -75,7 +76,16 @@ final class PhoneConnection {
         conn.stateUpdateHandler = { [weak self] st in
             guard let self else { return }
             switch st {
-            case .ready: self.isOpen = true; self.receive()
+            case .preparing: self.status("Finding \(self.target.name) on the network…")
+            case .ready:
+                self.isOpen = true
+                self.status("Connected. Waiting for the iPhone to answer…")
+                self.receive()
+                // nanomirrord answers right away; if it doesn't, it's stuck or not NanoMirror
+                self.queue.asyncAfter(deadline: .now() + 6) { [weak self] in
+                    guard let self, !self.gotHello, !self.finished else { return }
+                    self.finish("The iPhone didn't answer")
+                }
             case .failed(let e): self.finish(e.localizedDescription)
             case .waiting(let e): self.finish("Can't reach the iPhone (\(e.localizedDescription))")
             case .cancelled: self.finish(nil)
@@ -88,6 +98,8 @@ final class PhoneConnection {
     func stop() { conn.cancel() }
 
     private var finished = false
+    private var gotHello = false
+    private func status(_ s: String) { DispatchQueue.main.async { self.delegate?.phone(self, status: s) } }
     private func finish(_ err: String?) {
         if finished { return }
         finished = true; isOpen = false
@@ -124,6 +136,7 @@ final class PhoneConnection {
         let d = delegate
         switch m {
         case .hello:
+            gotHello = true
             let info = json(p)
             phoneKey = (info["name"] as? String ?? target.name)
             let nonce = Data(hex: info["nonce"] as? String ?? "")

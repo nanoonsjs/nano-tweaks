@@ -115,12 +115,17 @@ static NSString *Gestalt(NSString *key) {
 
 static NSString *DeviceName(void) { return Gestalt(@"UserAssignedDeviceName") ?: @"iPhone"; }
 
+// Worked out once at launch (asking UIScreen later, from another thread, could stall the daemon)
+static CGSize gScreenPixels;
 static CGSize ScreenPixels(void) {
-    __block CGSize s = CGSizeZero;
-    void (^get)(void) = ^{ s = [UIScreen mainScreen].nativeBounds.size; };
-    if ([NSThread isMainThread]) get(); else dispatch_sync(dispatch_get_main_queue(), get);
+    if (gScreenPixels.width > 0) return gScreenPixels;
+    CGSize s = CGSizeMake([Gestalt(@"main-screen-width") doubleValue], [Gestalt(@"main-screen-height") doubleValue]);
+    if (s.width < 100 || s.height < 100) {
+        if ([NSThread isMainThread]) { @try { s = [UIScreen mainScreen].nativeBounds.size; } @catch (__unused id e) {} }
+    }
     if (s.width < 100 || s.height < 100) s = CGSizeMake(1284, 2778);
     if (s.width > s.height) s = CGSizeMake(s.height, s.width);
+    gScreenPixels = s;
     return s;
 }
 
@@ -708,12 +713,13 @@ static void Accept(int lfd) {
     NMClient *c = [NMClient new];
     c.fd = fd; c.nonce = RandomBytes(16);
     gClient = c;
-    Log(@"Mac connecting");
+    Log(@"Mac connecting (fd %d)", fd);
 
     CGSize px = ScreenPixels();
     SendJSON(kMsgHello, @{@"name": DeviceName(), @"model": Gestalt(@"ProductType") ?: @"iPhone", @"w": @(px.width), @"h": @(px.height),
-                          @"nonce": Hex(c.nonce), @"version": @"0.1",
-                          @"ios": [[UIDevice currentDevice] systemVersion] ?: @""});
+                          @"nonce": Hex(c.nonce), @"version": @"0.2",
+                          @"ios": Gestalt(@"ProductVersion") ?: @""});
+    Log(@"Sent hello (%.0fx%.0f)", px.width, px.height);
 
     __block NSMutableData *buf = [NSMutableData data];
     gReadSource = dispatch_source_create(DISPATCH_SOURCE_TYPE_READ, (uintptr_t)fd, 0, gNetQueue);
@@ -776,7 +782,8 @@ int main(int argc, char **argv) {
         dispatch_source_set_event_handler(outbox, ^{ @autoreleasepool { CheckOutbox(); } });
         dispatch_resume(outbox);
 
-        Log(@"nanomirrord started (port %d)", kPort);
+        CGSize px = ScreenPixels();
+        Log(@"nanomirrord started (port %d, screen %.0fx%.0f, name %@)", kPort, px.width, px.height, DeviceName());
         CFRunLoopRun();
         (void)acc; (void)outbox; (void)bj;
     }

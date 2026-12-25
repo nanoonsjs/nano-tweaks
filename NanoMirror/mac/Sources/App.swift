@@ -554,6 +554,11 @@ final class MirrorWindowController: NSWindowController, NSWindowDelegate, PhoneC
         showNote(text, error: !ok, respring: kind == "install" && ok && text.hasPrefix("Installed"))
     }
 
+    func phone(_ c: PhoneConnection, status: String) {
+        guard c === connection, !status.isEmpty, self.status.isHidden == false else { return }
+        showStatus(status)
+    }
+
     func phoneDisconnected(_ c: PhoneConnection, error: String?) {
         guard c === connection else { return }
         mirror.reset()
