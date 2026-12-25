@@ -1007,13 +1007,25 @@ static void StyleEntry(UIView *entry) {
       CGRect eR = [entry convertRect:entry.bounds toView:nil];
       CGFloat fieldTop = CGRectGetMinY([field convertRect:field.bounds toView:nil]);
       CGFloat top = MIN(CGRectGetMinY(eR), fieldTop) - 30;
-      for (UIWindow *win in UIApplication.sharedApplication.windows) {
+      // 2.2.1: the message bar lives in the keyboard's own window, which UIApplication.windows leaves out
+      NSMutableOrderedSet *wins = [NSMutableOrderedSet orderedSet];
+      if (entry.window) [wins addObject:entry.window];
+      if (entry.window.windowScene) [wins addObjectsFromArray:entry.window.windowScene.windows];
+      [wins addObjectsFromArray:UIApplication.sharedApplication.windows];
+      static NSHashTable *bandHidden; if (!bandHidden) bandHidden = [NSHashTable weakObjectsHashTable];
+      for (UIWindow *win in wins) {
           if (win.hidden) continue;
           CGFloat SW = win.bounds.size.width, SH = win.bounds.size.height;
           NSMutableArray *q = [NSMutableArray arrayWithObject:win]; int n = 0;
           while (q.count && n++ < 3000) { UIView *v = q.firstObject; [q removeObjectAtIndex:0];
               if (v == field || v == plusV || v == pillV || v.tag == GLASS_TAG) continue;
               if ([v isKindOfClass:[UIScrollView class]] && v.bounds.size.height > 300) continue;   // the messages themselves
+              // Messages' own bottom toolbar (select messages -> delete / forward) is never touched
+              if ([v isKindOfClass:[UIToolbar class]]) {
+                  NSMutableArray *tq = [NSMutableArray arrayWithObject:v]; int tn = 0;
+                  while (tq.count && tn++ < 200) { UIView *x = tq.lastObject; [tq removeLastObject]; if ([bandHidden containsObject:x] || (x == v && x.layer.hidden)) { x.layer.hidden = NO; [bandHidden removeObject:x]; } [tq addObjectsFromArray:x.subviews]; }
+                  continue;
+              }
               CGRect r = [v convertRect:v.bounds toView:nil];
               BOOL holds = [field isDescendantOfView:v] || (plusV && [plusV isDescendantOfView:v]) || (pillV && [pillV isDescendantOfView:v]);
               BOOL strip = r.size.width >= SW * 0.9 && CGRectGetMinY(r) >= top && CGRectGetMaxY(r) >= SH - 2 && r.size.height < 260 && r.size.height > 20 && v != win;
@@ -1034,7 +1046,7 @@ static void StyleEntry(UIView *entry) {
                       }
                   } else if ([v isKindOfClass:[UIVisualEffectView class]] || [cn hasPrefix:@"LG"] || [cn containsString:@"Background"] || [cn containsString:@"Backdrop"] || [cn containsString:@"Blur"] || [cn containsString:@"EdgeEffect"]
                              || (v.backgroundColor && CGColorGetAlpha(v.backgroundColor.CGColor) > 0.02) || v.layer.contents) {
-                      if (!v.layer.hidden) v.layer.hidden = YES;
+                      if (!v.layer.hidden) { v.layer.hidden = YES; [bandHidden addObject:v]; }
                       continue;
                   }
               }
