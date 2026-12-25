@@ -652,12 +652,12 @@ static void HandleMessage(NMClient *c, uint8_t type, NSData *payload) {
             if (n < 2) return;
             int phase = p[0], count = MIN(p[1], 5);
             if (n < 2 + (NSUInteger)count * 9) return;
-            MirrorTouch t[5];
+            struct { MirrorTouch t[5]; } box;
             for (int i = 0; i < count; i++) {
                 const uint8_t *q = p + 2 + i * 9;
-                t[i] = (MirrorTouch){q[0], ReadFloat(q + 1), ReadFloat(q + 5)};
+                box.t[i] = (MirrorTouch){q[0], ReadFloat(q + 1), ReadFloat(q + 5)};
             }
-            dispatch_async(gHIDQueue, ^{ SendTouches(phase, t, count); });
+            dispatch_async(gHIDQueue, ^{ __typeof__(box) b = box; SendTouches(phase, b.t, count); });
             break;
         }
         case kMsgKey: {
