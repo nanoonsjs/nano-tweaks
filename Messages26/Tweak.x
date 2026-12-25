@@ -1028,7 +1028,7 @@ static void StyleEntry(UIView *entry) {
               }
               CGRect r = [v convertRect:v.bounds toView:nil];
               BOOL holds = [field isDescendantOfView:v] || (plusV && [plusV isDescendantOfView:v]) || (pillV && [pillV isDescendantOfView:v]);
-              BOOL strip = r.size.width >= SW * 0.9 && CGRectGetMinY(r) >= top && CGRectGetMaxY(r) >= SH - 2 && r.size.height < 260 && r.size.height > 20 && v != win;
+              BOOL strip = r.size.width >= SW * 0.9 && (CGRectGetMinY(r) >= top || CGRectGetMinY(r) >= SH - 240) && CGRectGetMaxY(r) >= SH - 40 && CGRectGetMinY(r) < SH - 10 && r.size.height < 260 && r.size.height > 20 && v != win;
               if (strip) {
                   NSString *cn = NSStringFromClass([v class]);
                   if (band.count < 14) [band addObject:[NSString stringWithFormat:@"%@%@ %.0f@%.0f%@%@", holds ? @"*" : @"", [cn substringToIndex:MIN((NSUInteger)24, cn.length)], r.size.height, CGRectGetMinY(r), v.layer.hidden ? @" H" : @"", v.alpha < 0.05 ? @" a0" : @""]];
@@ -1053,7 +1053,12 @@ static void StyleEntry(UIView *entry) {
               if (!holds && CGRectGetMaxY(r) < top) continue;   // nothing down there
               [q addObjectsFromArray:v.subviews]; }
       }
-      gBandDebug = band.count ? [band componentsJoinedByString:@", "] : @"-"; }
+      // 2.2.2: where the bar itself is (each view holding it, in its window) and which windows were looked at
+      NSMutableArray *chain = [NSMutableArray array];
+      for (UIView *p = entry; p && chain.count < 6; p = p.superview) { CGRect pr = [p convertRect:p.bounds toView:nil]; NSString *pn = NSStringFromClass(p.class); [chain addObject:[NSString stringWithFormat:@"%@ %.0fx%.0f@%.0f", [pn substringToIndex:MIN((NSUInteger)20, pn.length)], pr.size.width, pr.size.height, CGRectGetMinY(pr)]]; }
+      NSMutableArray *wn = [NSMutableArray array];
+      for (UIWindow *win in wins) { NSString *n2 = NSStringFromClass(win.class); [wn addObject:[NSString stringWithFormat:@"%@%@%@", [n2 substringToIndex:MIN((NSUInteger)18, n2.length)], win.hidden ? @"(h)" : @"", win == entry.window ? @"*" : @""]]; }
+      gBandDebug = [NSString stringWithFormat:@"%@\n top=%.0f bar: %@\n wins: %@", band.count ? [band componentsJoinedByString:@", "] : @"-", top, [chain componentsJoinedByString:@" < "], [wn componentsJoinedByString:@", "]]; }
     if (entry.backgroundColor && CGColorGetAlpha(entry.backgroundColor.CGColor) > 0) entry.backgroundColor = UIColor.clearColor;
     for (UIView *p = entry.superview; p && ![p isKindOfClass:[UIWindow class]]; p = p.superview) {
         if (p.clipsToBounds && gRowOut) p.clipsToBounds = NO;
