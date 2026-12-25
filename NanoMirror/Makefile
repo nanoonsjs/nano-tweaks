@@ -16,5 +16,5 @@ include $(THEOS_MAKE_PATH)/tool.mk
 
 # The LaunchDaemon points at wherever the package puts the daemon (/var/jb on rootless).
 internal-stage::
-	$(ECHO_NOTHING)mkdir -p "$(THEOS_STAGING_DIR)$(THEOS_PACKAGE_INSTALL_PREFIX)/Library/LaunchDaemons"$(ECHO_END)
-	$(ECHO_NOTHING)sed "s#@PREFIX@#$(THEOS_PACKAGE_INSTALL_PREFIX)#g" launchd.plist > "$(THEOS_STAGING_DIR)$(THEOS_PACKAGE_INSTALL_PREFIX)/Library/LaunchDaemons/com.nano.nanomirror.plist"$(ECHO_END)
+	$(ECHO_NOTHING)mkdir -p "$(THEOS_STAGING_DIR)/Library/LaunchDaemons"$(ECHO_END)
+	$(ECHO_NOTHING)sed "s#@PREFIX@#$(THEOS_PACKAGE_INSTALL_PREFIX)#g" launchd.plist > "$(THEOS_STAGING_DIR)/Library/LaunchDaemons/com.nano.nanomirror.plist"$(ECHO_END)
