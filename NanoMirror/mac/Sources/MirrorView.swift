@@ -35,6 +35,7 @@ final class MirrorView: NSView {
 
     override var isFlipped: Bool { true }
     override var acceptsFirstResponder: Bool { true }
+    override var mouseDownCanMoveWindow: Bool { false }   // swipes on the iPhone screen must not drag the Mac window
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
     override func layout() {
