@@ -1,0 +1,6 @@
+#!/bin/sh
+for L in /var/jb/usr/bin/launchctl /usr/bin/launchctl /bin/launchctl; do [ -x "$L" ] && break; done
+for P in /var/jb/Library/LaunchDaemons/com.nano.nanomirror.plist /Library/LaunchDaemons/com.nano.nanomirror.plist; do
+  if [ -f "$P" ]; then chown root:wheel "$P"; chmod 644 "$P"; "$L" unload "$P" >/dev/null 2>&1; "$L" load "$P"; fi
+done
+exit 0
