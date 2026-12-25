@@ -95,7 +95,11 @@ struct PickerView: View {
 
 // MARK: - App
 
-final class AppDelegate: NSObject, NSApplicationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
+    func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        if item.action == #selector(toggleScreenOff) { item.state = (UserDefaults.standard.object(forKey: "screenOff") as? Bool ?? true) ? .on : .off }
+        return true
+    }
     let browser = PhoneBrowser()
     var pickerWindow: NSWindow?
     var mirrors: [MirrorWindowController] = []
@@ -218,6 +222,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         add(dev, "Volume Down", #selector(volDown), fkey(NSDownArrowFunctionKey), [.command])
         add(dev, "Siri", #selector(siri), "")
         dev.addItem(.separator())
+        add(dev, "Turn Off iPhone Screen While Mirroring", #selector(toggleScreenOff), "")
+        dev.addItem(.separator())
         add(dev, "Respring", #selector(respring), "r", [.command, .shift])
         devItem.submenu = dev
 
@@ -246,8 +252,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc func copyToPhone() { front?.pasteClipboard(andPaste: false) }
     @objc func bigger() { front?.zoom(by: 1.12) }
     @objc func smaller() { front?.zoom(by: 1 / 1.12) }
-    @objc func actualSize() { front?.zoom(to: 1) }
+    @objc func actualSize() { front?.zoomToNatural() }
     @objc func setQuality(_ sender: NSMenuItem) { front?.apply(QualityPreset.all[sender.tag]) }
+    @objc func toggleScreenOff() {
+        let on = !(UserDefaults.standard.object(forKey: "screenOff") as? Bool ?? true)
+        UserDefaults.standard.set(on, forKey: "screenOff")
+        for m in mirrors { m.connection?.setScreenOff(on) }
+    }
     @objc func toggleOnTop() {
         guard let w = front?.window else { return }
         w.level = w.level == .floating ? .normal : .floating
@@ -366,11 +377,12 @@ final class MirrorWindowController: NSWindowController, NSWindowDelegate, PhoneC
     private var phoneName = "iPhone"
     private var noteWork: DispatchWorkItem?
     private var retry = 0
+    private var sizedOnce = false
     private static let headerH: CGFloat = 32
 
     init(target: PhoneEndpoint) {
         self.target = target
-        let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 340, height: 736 + Self.headerH),
+        let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 327, height: 707 + Self.headerH),
                          styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
                          backing: .buffered, defer: false)
         w.titlebarAppearsTransparent = true
@@ -380,12 +392,11 @@ final class MirrorWindowController: NSWindowController, NSWindowDelegate, PhoneC
         w.isOpaque = false
         w.hasShadow = true
         w.title = target.name
-        w.setFrameAutosaveName("Mirror-\(target.name)")
         super.init(window: w)
         w.delegate = self
         buildContent()
         header.title = target.name
-        if w.frame.origin == .zero { w.center() }
+        if let o = UserDefaults.standard.string(forKey: "origin-\(target.name)") { w.setFrameTopLeftPoint(NSPointFromString(o)) } else { w.center() }
     }
     required init?(coder: NSCoder) { fatalError() }
 
@@ -438,14 +449,24 @@ final class MirrorWindowController: NSWindowController, NSWindowDelegate, PhoneC
         }
     }
 
-    private func applyAspect() {
+    /// Same size on screen as Apple's iPhone Mirroring (it shows the iPhone at about 76% of its real size)
+    private static let mirroringScale: CGFloat = 0.764
+    private func naturalPhoneHeight() -> CGFloat {
+        var h = (phoneSize.height / 3 * Self.mirroringScale).rounded()
+        if let screen = window?.screen ?? NSScreen.main { h = min(h, screen.visibleFrame.height - Self.headerH - 20) }
+        return h
+    }
+
+    private func applyAspect(natural: Bool = false) {
         guard let w = window else { return }
         let ratio = phoneSize.width / phoneSize.height
-        let phoneH = max(300, w.frame.height - Self.headerH)
+        let phoneH = natural ? naturalPhoneHeight() : max(300, w.frame.height - Self.headerH)
         let width = (phoneH * ratio).rounded()
         w.contentAspectRatio = NSSize(width: width, height: phoneH + Self.headerH)
         var f = w.frame
-        f.size.width = width
+        let top = f.maxY
+        f.size = NSSize(width: width, height: phoneH + Self.headerH)
+        f.origin.y = top - f.size.height
         w.setFrame(f, display: true)
         w.minSize = NSSize(width: 180, height: 180 / ratio + Self.headerH)
         updateCorners()
@@ -454,11 +475,15 @@ final class MirrorWindowController: NSWindowController, NSWindowDelegate, PhoneC
     private func updateCorners() {
         // The 13 Pro Max's screen corners, scaled to the window
         let pts = phoneSize.width / 3
-        let r = 53.33 / pts * mirror.bounds.width
-        mirror.setCornerRadius(max(8, r))
+        _ = pts
+        mirror.setCornerRadius(max(8, (mirror.bounds.width * 0.15).rounded()))   // the same round corners as iPhone Mirroring
     }
 
     func windowDidResize(_ notification: Notification) { updateCorners() }
+    func windowDidMove(_ notification: Notification) {
+        guard let w = window else { return }
+        UserDefaults.standard.set(NSStringFromPoint(NSPoint(x: w.frame.minX, y: w.frame.maxY)), forKey: "origin-\(target.name)")
+    }
 
     func zoom(by f: CGFloat) {
         guard let w = window else { return }
@@ -468,6 +493,10 @@ final class MirrorWindowController: NSWindowController, NSWindowDelegate, PhoneC
         fr.origin.y += fr.height - h
         fr.size = NSSize(width: wd, height: h)
         w.setFrame(fr, display: true, animate: true)
+    }
+    func zoomToNatural() {
+        guard let w = window else { return }
+        zoom(by: naturalPhoneHeight() / (w.frame.height - Self.headerH))
     }
     func zoom(to scale: CGFloat) {
         guard let w = window, let screen = w.screen else { return }
@@ -496,7 +525,8 @@ final class MirrorWindowController: NSWindowController, NSWindowDelegate, PhoneC
     }
 
     func phone(_ c: PhoneConnection, hello info: [String: Any]) {
-        if let w = info["w"] as? Double, let h = info["h"] as? Double, w > 0, h > 0 { phoneSize = CGSize(width: w, height: h); applyAspect() }
+        if let w = info["w"] as? Double, let h = info["h"] as? Double, w > 0, h > 0 { phoneSize = CGSize(width: w, height: h) }
+        if !sizedOnce { sizedOnce = true; applyAspect(natural: true) } else { applyAspect() }
         phoneName = info["name"] as? String ?? target.name
         header.title = phoneName
         window?.title = phoneName
@@ -507,6 +537,7 @@ final class MirrorWindowController: NSWindowController, NSWindowDelegate, PhoneC
         if ok {
             retry = 0
             showStatus(nil)
+            c.setScreenOff(UserDefaults.standard.object(forKey: "screenOff") as? Bool ?? true)
             if let i = UserDefaults.standard.object(forKey: "quality") as? Int, QualityPreset.all.indices.contains(i), i != 1 {
                 apply(QualityPreset.all[i])
             }

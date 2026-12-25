@@ -8,7 +8,7 @@ enum Msg: UInt8 {
     // iPhone -> Mac
     case hello = 1, authResult = 2, videoConfig = 3, videoFrame = 4, jpegFrame = 5, screenshot = 6, file = 7, note = 8
     // Mac -> iPhone
-    case auth = 20, touch = 21, key = 22, button = 23, screenshotReq = 24, fileIn = 25, paste = 26, quality = 27, keyframeReq = 28
+    case auth = 20, touch = 21, key = 22, button = 23, screenshotReq = 24, fileIn = 25, paste = 26, quality = 27, keyframeReq = 28, screenOff = 29
 }
 
 enum PhoneButton: UInt8 { case home = 1, switcher, lock, volumeUp, volumeDown, siri, spotlight, wake, respring }
@@ -207,6 +207,8 @@ final class PhoneConnection {
     }
 
     func press(_ b: PhoneButton) { send(.button, Data([b.rawValue])) }
+
+    func setScreenOff(_ on: Bool) { send(.screenOff, Data([on ? 1 : 0])) }
 
     func sendFile(name: String, data: Data, install: Bool) {
         var p = Data([install ? 1 : 0])

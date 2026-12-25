@@ -14,6 +14,7 @@
 #import <IOSurface/IOSurfaceRef.h>
 #import <ImageIO/ImageIO.h>
 #import <Security/Security.h>
+#import <objc/runtime.h>
 #import <CommonCrypto/CommonHMAC.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -89,7 +90,7 @@ enum {
     kMsgScreenshot = 6, kMsgFile = 7, kMsgNote = 8,
     // Mac -> iPhone
     kMsgAuth = 20, kMsgTouch = 21, kMsgKey = 22, kMsgButton = 23, kMsgScreenshotReq = 24, kMsgFileIn = 25,
-    kMsgPaste = 26, kMsgQuality = 27, kMsgKeyframeReq = 28,
+    kMsgPaste = 26, kMsgQuality = 27, kMsgKeyframeReq = 28, kMsgScreenOff = 29,
 };
 enum { kBtnHome = 1, kBtnSwitcher = 2, kBtnLock = 3, kBtnVolUp = 4, kBtnVolDown = 5, kBtnSiri = 6, kBtnSpotlight = 7, kBtnWake = 8, kBtnRespring = 9 };
 
@@ -197,6 +198,27 @@ static void TapKey(uint32_t page, uint32_t usage, double hold) {
 
 static void RunCommand(NSArray<NSString *> *args, void (^done)(int status, NSString *output));
 
+// iPhone screen off while mirroring (like Apple's iPhone Mirroring): the backlight goes dark,
+// but the screen keeps drawing, so the Mac still sees and controls everything.
+static BOOL gScreenOffPref = YES;
+static BOOL gBacklightOff;
+static CFAbsoluteTime gLastDirtyChange;
+static void SetBacklight(float factor) {
+    static void (*fn)(float, int, float, int) = NULL;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        void *h = dlopen("/System/Library/PrivateFrameworks/BackBoardServices.framework/BackBoardServices", RTLD_NOW);
+        if (h) fn = (void (*)(float, int, float, int))dlsym(h, "BKSHIDServicesSetBacklightFactorWithFadeDuration");
+    });
+    // (the signature differs between iOS versions: these arguments fit all of them, with no fade)
+    if (fn) fn(factor, 0, 0, 0);
+    gBacklightOff = factor < 0.5;
+}
+static void KeepBacklightOff(void) {
+    for (double t = 0.05; t < 1.3; t += 0.25)
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(t * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ if (gBacklightOff) SetBacklight(0); });
+}
+
 static void PressButton(int which) {
     switch (which) {
         case kBtnHome:      TapKey(0x0C, 0x40, 0.05); break;
@@ -209,7 +231,7 @@ static void PressButton(int which) {
         case kBtnVolDown:   TapKey(0x0C, 0xEA, 0.05); break;
         case kBtnSiri:      TapKey(0x0C, 0x40, 1.2); break;
         case kBtnSpotlight: dispatch_async(gHIDQueue, ^{ SendKey(0x07, 0xE3, YES); SendKey(0x07, 0x2C, YES); SendKey(0x07, 0x2C, NO); SendKey(0x07, 0xE3, NO); }); break;
-        case kBtnWake:      TapKey(0x07, 0xE1, 0.03); break;   // a Shift press wakes the screen without unlocking anything
+        case kBtnWake:      TapKey(0x07, 0xE1, 0.03); KeepBacklightOff(); break;   // a Shift press wakes the screen without unlocking anything
         case kBtnRespring: {
             NSString *sb = [Prefix() stringByAppendingString:@"/usr/bin/sbreload"];
             if ([[NSFileManager defaultManager] isExecutableFileAtPath:sb]) RunCommand(@[sb], nil);
@@ -469,10 +491,13 @@ static BOOL StartEncoder(void) {
 
 static void CaptureFrame(void) {
     if (!gStreaming || !gClient.authed) return;
+    static int tick;
+    if (gScreenOffPref && ++tick % (gFPS * 2) == 0) dispatch_async(dispatch_get_main_queue(), ^{ SetBacklight(0); });   // iOS turns it back up after a wake
     if (gPendingBytes > 3 * 1024 * 1024) { gForceKey = YES; return; }   // Wi-Fi is behind: skip, then start clean
     CFIndex dirty = CARenderServerGetDirtyFrameCount(NULL);
     CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
     if (dirty == gLastDirty && !gForceKey && now - gLastSent < 1.0) return;   // nothing changed on screen
+    if (dirty != gLastDirty) gLastDirtyChange = now;
     gLastDirty = dirty; gLastSent = now;
 
     IOSurfaceRef s = gSurfaces[gSurfaceIndex];
@@ -518,6 +543,9 @@ static void StartStreaming(void) {
         dispatch_source_set_event_handler(gFrameTimer, ^{ @autoreleasepool { CaptureFrame(); } });
         dispatch_resume(gFrameTimer);
         if (!gAssertion) IOPMAssertionCreateWithName(CFSTR("PreventUserIdleDisplaySleep"), 255, CFSTR("NanoMirror is mirroring"), &gAssertion);
+        gLastDirtyChange = CFAbsoluteTimeGetCurrent();
+        dispatch_async(dispatch_get_main_queue(), ^{ if (gScreenOffPref) { SetBacklight(0); KeepBacklightOff(); } });
+        TapKey(0x07, 0xE1, 0.03);   // wake the screen if it was off, so there's a picture
         Log(@"Streaming %zux%zu at %d fps (%@)", gW, gH, fps, gUseJPEG ? @"JPEG" : @"H.264");
     });
 }
@@ -529,6 +557,7 @@ static void StopStreaming(void) {
         if (gFrameTimer) { dispatch_source_cancel(gFrameTimer); gFrameTimer = nil; }
         StopEncoder();
         if (gAssertion) { IOPMAssertionRelease(gAssertion); gAssertion = 0; }
+        dispatch_async(dispatch_get_main_queue(), ^{ SetBacklight(1); });
         Log(@"Streaming stopped");
     });
 }
@@ -678,6 +707,13 @@ static void HandleMessage(NMClient *c, uint8_t type, NSData *payload) {
                 const uint8_t *q = p + 2 + i * 9;
                 box.t[i] = (MirrorTouch){q[0], ReadFloat(q + 1), ReadFloat(q + 5)};
             }
+            // The iPhone's screen went to sleep (power button, or it was off): wake it first, quietly
+            if (phase == 0 && CFAbsoluteTimeGetCurrent() - gLastDirtyChange > 2.5) {
+                dispatch_async(gHIDQueue, ^{ SendKey(0x07, 0xE1, YES); SendKey(0x07, 0xE1, NO); });
+                if (gScreenOffPref) KeepBacklightOff();
+                gLastDirtyChange = CFAbsoluteTimeGetCurrent();
+                gForceKey = YES;
+            }
             dispatch_async(gHIDQueue, ^{ __typeof__(box) b = box; SendTouches(phase, b.t, count); });
             break;
         }
@@ -714,6 +750,12 @@ static void HandleMessage(NMClient *c, uint8_t type, NSData *payload) {
             break;
         }
         case kMsgKeyframeReq: gForceKey = YES; break;
+        case kMsgScreenOff: {
+            if (n < 1) return;
+            gScreenOffPref = p[0] != 0;
+            dispatch_async(dispatch_get_main_queue(), ^{ SetBacklight(gScreenOffPref && gStreaming ? 0 : 1); if (gScreenOffPref) KeepBacklightOff(); });
+            break;
+        }
     }
 }
 
@@ -733,7 +775,7 @@ static void Accept(int lfd) {
 
     CGSize px = ScreenPixels();
     SendJSON(kMsgHello, @{@"name": DeviceName(), @"model": Gestalt(@"ProductType") ?: @"iPhone", @"w": @(px.width), @"h": @(px.height),
-                          @"nonce": Hex(c.nonce), @"version": @"0.2",
+                          @"nonce": Hex(c.nonce), @"version": @"0.3",
                           @"ios": Gestalt(@"ProductVersion") ?: @""});
     Log(@"Sent hello (%.0fx%.0f)", px.width, px.height);
 
@@ -772,6 +814,12 @@ int main(int argc, char **argv) {
     @autoreleasepool {
         signal(SIGPIPE, SIG_IGN);
         LiftMemoryLimit();
+        SetBacklight(1);   // never leave the screen dark after a restart
+        signal(SIGTERM, SIG_IGN);
+        dispatch_source_t term = dispatch_source_create(DISPATCH_SOURCE_TYPE_SIGNAL, SIGTERM, 0, dispatch_get_main_queue());
+        dispatch_source_set_event_handler(term, ^{ SetBacklight(1); exit(0); });
+        dispatch_resume(term);
+        objc_setAssociatedObject(NSProcessInfo.processInfo, "term", term, OBJC_ASSOCIATION_RETAIN);
         gHIDQueue = dispatch_queue_create("nanomirror.hid", DISPATCH_QUEUE_SERIAL);
         gSendQueue = dispatch_queue_create("nanomirror.send", DISPATCH_QUEUE_SERIAL);
         gNetQueue = dispatch_queue_create("nanomirror.net", DISPATCH_QUEUE_SERIAL);

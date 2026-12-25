@@ -1,6 +1,6 @@
 Package: com.nano.nanomirror
 Name: NanoMirror
-Version: 0.2
+Version: 0.3
 Architecture: iphoneos-arm
 Description: iPhone Mirroring for jailbroken iOS 15 and 16. See and control your iPhone from your Mac (also on the Lock Screen), take screenshots straight to your Mac, drop files and tweaks (.deb) onto the window to send or install them, and respring from your Mac. Needs the NanoMirror Mac app on the same Wi-Fi. Made by nano.
 Maintainer: nano
