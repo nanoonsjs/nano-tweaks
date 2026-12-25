@@ -2672,8 +2672,6 @@ static NSHashTable *gMPGlassAll;
 static const void *kMPGlassBg = &kMPGlassBg;
 static void MPGlassAny(UIView *g) {
     if (!g) return;
-    // 1.21.1: our glass buttons step aside where Liquid Glass / LiquidAss already draws (no double glass)
-    if (![g isKindOfClass:[UIVisualEffectView class]]) LGCompatRegister(g);
     if (!gMPGlassAll) gMPGlassAll = [NSHashTable weakObjectsHashTable];
     if ([g isKindOfClass:[UIVisualEffectView class]]) {
         if (MPLGClass()) { [gMPGlassAll addObject:g]; PillGlassLevel((UIVisualEffectView *)g); }
@@ -4214,7 +4212,6 @@ static UIView *GlassIn(UIView *host) {
     for (UIView *s in host.subviews) if (s.tag == NAVGLASS_TAG) return s;
     UIVisualEffectView *g = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemThinMaterialDark]];
     g.tag = NAVGLASS_TAG;
-    LGCompatRegister(g);   // 1.21.1
     g.userInteractionEnabled = NO;
     g.clipsToBounds = YES;
     g.layer.cornerCurve = kCACornerCurveContinuous;
@@ -8978,5 +8975,7 @@ static void ShareNowPlayingFwd(UIView *from) { ShareNowPlaying(from); }
     HookSymbolButton();
     dispatch_async(dispatch_get_main_queue(), ^{ StartWatchdog(); StartExtras(); StartLandscape(); StartPeek(); });
     // 1.21: Liquid Glass (nya.lol): empty glass left where a bar button was taken away (the old Edit button) fades out
+    // 1.21.2: and in Music its glass on the top bars goes away completely: MusicPill's own glass buttons are the ones shown
+    gLGNyaHideBars = YES;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ LGCompatStart(); });
 }

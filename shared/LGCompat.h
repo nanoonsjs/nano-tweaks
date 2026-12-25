@@ -101,6 +101,7 @@ static NSArray *LGTheirsOn(UIView *g) {
 // Liquid Glass (nya.lol) leaves its glass behind bar buttons that are hidden (a button one of our tweaks took
 // away, like Music's old Edit button): an empty glass circle. Those are faded out until a button shows again.
 static NSHashTable *gLGEmpty;
+static BOOL gLGNyaHideBars;   // a tweak that draws its own glass on the top bars (MusicPill): all of theirs there goes
 static BOOL LGHasContentAt(UIView *root, CGRect R) {
     NSMutableArray *q = [NSMutableArray arrayWithObject:root]; int n = 0;
     while (q.count && n++ < 600) {
@@ -124,7 +125,7 @@ static void LGEmptyPass(void) {
         NSMutableArray *q = [NSMutableArray arrayWithObject:w]; int n = 0;
         while (q.count && n++ < 1500) {
             UIView *v = q.firstObject; [q removeObjectAtIndex:0];
-            if ([v isKindOfClass:[UINavigationBar class]] || [v isKindOfClass:[UIToolbar class]]) { [bars addObject:v]; continue; }
+            if ([v isKindOfClass:[UINavigationBar class]] || [v isKindOfClass:[UIToolbar class]] || (gLGNyaHideBars && [v isKindOfClass:[UISearchBar class]])) { [bars addObject:v]; continue; }
             if (v.hidden) continue;
             [q addObjectsFromArray:v.subviews];
         }
@@ -136,7 +137,7 @@ static void LGEmptyPass(void) {
             if ([NSStringFromClass(v.class) isEqualToString:@"LGGlassView"] && LGIsTheirs(v)) {
                 CGRect R = [v convertRect:v.bounds toView:nil];
                 BOOL small = R.size.width > 4 && R.size.width < 140 && R.size.height < 70;   // a button's glass, not the bar's
-                BOOL empty = small && v.window && !LGHasContentAt(bar, R);
+                BOOL empty = (gLGNyaHideBars && v.window && R.size.height < 70) || (small && v.window && !LGHasContentAt(bar, R));
                 if (empty) { if (v.alpha != 0) v.alpha = 0; [gLGEmpty addObject:v]; }
                 else if ([gLGEmpty containsObject:v]) { v.alpha = 1; [gLGEmpty removeObject:v]; }
                 continue;
@@ -162,7 +163,29 @@ static void LGCompatPass(void) {
     }
     if (gLGCompatOn) for (UIView *v in [gLGHidden allObjects]) if (![gLGKeepHidden containsObject:v]) LGSetHidden(v, NO);   // give theirs back
 }
+// Their glass in a top bar of an app that draws its own (gLGNyaHideBars): hidden the moment it lays out, no flash
+static BOOL LGInTopBar(UIView *v) {
+    for (UIView *p = v.superview; p; p = p.superview)
+        if ([p isKindOfClass:[UINavigationBar class]] || [p isKindOfClass:[UIToolbar class]] || [p isKindOfClass:[UISearchBar class]]) return YES;
+    return NO;
+}
+static void LGHookNyaLayout(void) {
+    static BOOL done; if (done || !gLGNyaHideBars || !LGPresentNya()) return; done = YES;
+    Class c = NSClassFromString(@"LGGlassView"); SEL sel = @selector(layoutSubviews);
+    Method m = class_getInstanceMethod(c, sel); if (!m) return;
+    IMP orig = method_getImplementation(m);
+    IMP imp = imp_implementationWithBlock(^(UIView *v) {
+        ((void (*)(id, SEL))orig)(v, sel);
+        if (gLGNyaHideBars && LGIsTheirs(v) && v.alpha != 0 && v.bounds.size.height < 70 && LGInTopBar(v)) {
+            v.alpha = 0;
+            if (!gLGEmpty) gLGEmpty = [NSHashTable weakObjectsHashTable];
+            [gLGEmpty addObject:v];
+        }
+    });
+    if (!class_addMethod(c, sel, imp, method_getTypeEncoding(m))) method_setImplementation(m, imp);
+}
 static void LGCompatStart(void) {
+    LGHookNyaLayout();
     if (!LGPresent() || gLGTimer) return;
     {
         gLGTimer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
