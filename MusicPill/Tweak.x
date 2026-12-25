@@ -2672,6 +2672,8 @@ static NSHashTable *gMPGlassAll;
 static const void *kMPGlassBg = &kMPGlassBg;
 static void MPGlassAny(UIView *g) {
     if (!g) return;
+    // 1.21.1: our glass buttons step aside where Liquid Glass / LiquidAss already draws (no double glass)
+    if (![g isKindOfClass:[UIVisualEffectView class]]) LGCompatRegister(g);
     if (!gMPGlassAll) gMPGlassAll = [NSHashTable weakObjectsHashTable];
     if ([g isKindOfClass:[UIVisualEffectView class]]) {
         if (MPLGClass()) { [gMPGlassAll addObject:g]; PillGlassLevel((UIVisualEffectView *)g); }
@@ -4212,6 +4214,7 @@ static UIView *GlassIn(UIView *host) {
     for (UIView *s in host.subviews) if (s.tag == NAVGLASS_TAG) return s;
     UIVisualEffectView *g = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemThinMaterialDark]];
     g.tag = NAVGLASS_TAG;
+    LGCompatRegister(g);   // 1.21.1
     g.userInteractionEnabled = NO;
     g.clipsToBounds = YES;
     g.layer.cornerCurve = kCACornerCurveContinuous;
