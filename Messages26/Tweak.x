@@ -996,18 +996,39 @@ static void StyleEntry(UIView *entry) {
         NSString *n = NSStringFromClass([v class]);
         if (v.bounds.size.width >= entry.bounds.size.width * 0.95 && ([v isKindOfClass:[UIVisualEffectView class]] || [n containsString:@"Background"] || [n containsString:@"Backdrop"] || [n containsString:@"Blur"]) && v.alpha > 0) v.alpha = 0;
     }
-    // 2.1.8: Liquid Glass (nya.lol) puts its own glass / blur band behind the message row (and puts it back if
-    // only faded): hidden at the layer, wherever it sits around the bar
-    { NSMutableArray *lq = [NSMutableArray arrayWithObject:entry.superview ?: entry]; int gq = 0;
-      while (lq.count && gq++ < 400) { UIView *v = lq.firstObject; [lq removeObjectAtIndex:0];
-          NSString *n = NSStringFromClass([v class]);
-          BOOL wide = v.bounds.size.width >= entry.bounds.size.width * 0.9;
-          if ([n hasPrefix:@"LG"] && ![v.accessibilityIdentifier isEqualToString:@"nano.glass"] && wide && v.tag != PLUS_TAG && v.tag != PILL_TAG && ![field isDescendantOfView:v]) {
-              if (!v.layer.hidden) v.layer.hidden = YES;
-              continue;
-          }
-          if (v == field || v.tag == PLUS_TAG || v.tag == PILL_TAG) continue;
-          [lq addObjectsFromArray:v.subviews]; } }
+    // 2.1.9: the band behind the message row (the + and the iMessage box sat on a gray strip). Whatever paints a
+    // full-width strip across the bottom, in any of the app's windows, from the top of the bar down: hidden at the
+    // layer (fading it wasn't enough, it got put back). Views that hold the bar only lose their background color.
+    static CFTimeInterval lastSweep;
+    if (CACurrentMediaTime() - lastSweep > 0.4) { lastSweep = CACurrentMediaTime();
+      UIView *plusV = [entry viewWithTag:PLUS_TAG], *pillV = [entry viewWithTag:PILL_TAG];
+      CGRect eR = [entry convertRect:entry.bounds toView:nil];
+      CGFloat fieldTop = CGRectGetMinY([field convertRect:field.bounds toView:nil]);
+      CGFloat top = MIN(CGRectGetMinY(eR), fieldTop) - 30;
+      for (UIWindow *win in UIApplication.sharedApplication.windows) {
+          if (win.hidden) continue;
+          CGFloat SW = win.bounds.size.width, SH = win.bounds.size.height;
+          NSMutableArray *q = [NSMutableArray arrayWithObject:win]; int n = 0;
+          while (q.count && n++ < 3000) { UIView *v = q.firstObject; [q removeObjectAtIndex:0];
+              if (v == field || v == plusV || v == pillV || v.tag == GLASS_TAG) continue;
+              if ([v isKindOfClass:[UIScrollView class]] && v.bounds.size.height > 300) continue;   // the messages themselves
+              CGRect r = [v convertRect:v.bounds toView:nil];
+              BOOL holds = [field isDescendantOfView:v] || (plusV && [plusV isDescendantOfView:v]) || (pillV && [pillV isDescendantOfView:v]);
+              BOOL strip = r.size.width >= SW * 0.9 && CGRectGetMinY(r) >= top && CGRectGetMaxY(r) >= SH - 2 && r.size.height < 260 && r.size.height > 20 && v != win;
+              if (strip) {
+                  NSString *cn = NSStringFromClass([v class]);
+                  if (holds) {
+                      if (v.backgroundColor && CGColorGetAlpha(v.backgroundColor.CGColor) > 0.02) v.backgroundColor = UIColor.clearColor;
+                      if (v.layer.backgroundColor && CGColorGetAlpha(v.layer.backgroundColor) > 0.02) v.layer.backgroundColor = NULL;
+                  } else if ([v isKindOfClass:[UIVisualEffectView class]] || [cn hasPrefix:@"LG"] || [cn containsString:@"Background"] || [cn containsString:@"Backdrop"] || [cn containsString:@"Blur"] || [cn containsString:@"EdgeEffect"]
+                             || (v.backgroundColor && CGColorGetAlpha(v.backgroundColor.CGColor) > 0.02) || v.layer.contents) {
+                      if (!v.layer.hidden) v.layer.hidden = YES;
+                      continue;
+                  }
+              }
+              if (!holds && CGRectGetMaxY(r) < top) continue;   // nothing down there
+              [q addObjectsFromArray:v.subviews]; }
+      } }
     if (entry.backgroundColor && CGColorGetAlpha(entry.backgroundColor.CGColor) > 0) entry.backgroundColor = UIColor.clearColor;
     for (UIView *p = entry.superview; p && ![p isKindOfClass:[UIWindow class]]; p = p.superview) {
         if (p.clipsToBounds && gRowOut) p.clipsToBounds = NO;
@@ -1555,11 +1576,10 @@ static void StyleOneNav(UINavigationBar *nb, NSMutableArray *found, BOOL chat) {
             UIView *holder = l;
             // the label and its ">" share a small parent: cover both
             if (l.superview && l.superview.bounds.size.width < W * 0.7 && l.superview.bounds.size.height < 44 && l.superview != nb) holder = l.superview;
-            // 2.1.8: the glass capsule behind the name is back (iOS 26), with the name drawn bold on it
+            // 2.1.9: the name's capsule is our own view now (NameOverlay), not glass stuck inside Messages' label
+            [objc_getAssociatedObject(holder, &kGlassKey) removeFromSuperview]; objc_setAssociatedObject(holder, &kGlassKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            if ([holder.layer.mask.name isEqualToString:@"m26.namemask"]) holder.layer.mask = nil;
             gNameNow = holder;
-            GlassBehind(holder, 12, 6, NO);
-            if (!gNameGlass) gNameGlass = [NSHashTable weakObjectsHashTable];
-            [gNameGlass addObject:holder];
             [found addObject:[NSString stringWithFormat:@"name:%@", l.text]];
             continue;
         }
@@ -1668,6 +1688,69 @@ static CGRect NameDrawn(UIView *name, CGRect r, UIView *host) {
     CGPoint nc = CGPointMake(c.x + (rc.x - c.x) * s + gNameTx, c.y + (rc.y - c.y) * s + gNameTy);
     return CGRectMake(nc.x - r.size.width * s / 2, nc.y - r.size.height * s / 2, r.size.width * s, r.size.height * s);
 }
+// 2.1.9: Kamali › on a glass capsule under the photo (iOS 26), drawn by Messages26 itself: Messages' own
+// name label can be hidden or copied by a liquid glass tweak, so the capsule doesn't depend on it.
+#define NAMEPILL_TAG (GLASS_TAG + 21)
+static void NameOverlay(UINavigationBar *nb, BOOL show) {
+    if (!nb) return;
+    UIView *pill = [nb viewWithTag:NAMEPILL_TAG];
+    if (!show) { [pill removeFromSuperview]; return; }
+    CGFloat W = nb.bounds.size.width;
+    // the name: the small centered label in the bar (even when hidden)
+    UILabel *lab = nil;
+    NSMutableArray *st = [NSMutableArray arrayWithArray:nb.subviews]; int g = 0;
+    while (st.count && g++ < 600) { UIView *v = st.lastObject; [st removeLastObject];
+        if (v.tag == NAMEPILL_TAG || v.tag == GLASS_TAG) continue;
+        if ([v isKindOfClass:[UILabel class]] && ((UILabel *)v).text.length && ((UILabel *)v).font.pointSize < 17) {
+            CGRect f = [v convertRect:v.bounds toView:nb];
+            if (fabs(CGRectGetMidX(f) - W / 2) < W * 0.25 && f.size.height < 30) { lab = (UILabel *)v; break; }
+        }
+        [st addObjectsFromArray:v.subviews]; }
+    if (!lab) { pill.hidden = YES; return; }
+    BOOL dark = IsDark(nb);
+    UILabel *t = nil; UIImageView *chev = nil;
+    if (!pill) {
+        UIVisualEffectView *gv = GlassView(nb);
+        gv.tag = NAMEPILL_TAG; gv.userInteractionEnabled = NO;   // taps go through to Messages (opens the contact page)
+        t = [UILabel new]; t.tag = 1; t.font = [UIFont systemFontOfSize:15 weight:UIFontWeightBold];
+        chev = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"chevron.right" withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:10 weight:UIImageSymbolWeightBold]]];
+        chev.tag = 2;
+        [gv.contentView addSubview:t]; [gv.contentView addSubview:chev];
+        [nb addSubview:gv];
+        pill = gv;
+    }
+    if (nb.subviews.lastObject != pill) [nb bringSubviewToFront:pill];
+    UIVisualEffectView *gv = (UIVisualEffectView *)pill;
+    t = [gv.contentView viewWithTag:1]; chev = (UIImageView *)[gv.contentView viewWithTag:2];
+    if (![t.text isEqualToString:lab.text]) t.text = lab.text;
+    t.textColor = Ink(nb);
+    chev.tintColor = [UIColor colorWithWhite:dark ? 1 : 0 alpha:0.45];
+    CGFloat tw = MIN(W * 0.6, ceil([t sizeThatFits:CGSizeMake(1000, 30)].width)), h = 30, pad = 13;
+    CGFloat w = pad + tw + 4 + 7 + pad - 2;
+    // under the photo, else where Messages drew the name
+    CGFloat cy;
+    UIView *av = gAvatarV;
+    if (av.window == nb.window && av.window) {
+        CGRect ar = [av convertRect:av.bounds toView:nb];
+        CGAffineTransform at = av.transform;
+        if (!CGAffineTransformIsIdentity(at)) ar = [av.superview convertRect:av.frame toView:nb];
+        cy = CGRectGetMaxY(ar) + 4 + h / 2;
+    } else {
+        CGRect r = NameDrawn(lab, [lab convertRect:lab.bounds toView:nb], nb);
+        cy = CGRectGetMidY(r);
+    }
+    CGRect pf = CGRectIntegral(CGRectMake(W / 2 - w / 2, cy - h / 2, w, h));
+    if (!CGRectEqualToRect(pill.frame, pf)) {
+        pill.frame = pf; pill.layer.cornerRadius = h / 2; RimFit(pill, dark);
+        t.frame = CGRectMake(pad, 0, tw, h);
+        chev.frame = CGRectMake(pad + tw + 4, (h - 12) / 2, 7, 12);
+        chev.contentMode = UIViewContentModeScaleAspectFit;
+    }
+    pill.hidden = NO;
+    for (UIView *p = pill.superview; p && ![p isKindOfClass:[UIWindow class]]; p = p.superview) { if (p.clipsToBounds) p.clipsToBounds = NO; if (p == nb) break; }
+    if (nb.clipsToBounds) nb.clipsToBounds = NO;
+}
+
 static void StyleNav(UIWindow *w) {
     UIView *e = gEntry;
     BOOL chat = e.window != nil;
@@ -1699,6 +1782,7 @@ static void StyleNav(UIWindow *w) {
     }
     if (!chat) gNameNow = nil;
     @try { ScaleTitle(chat, gChatBar); } @catch (__unused id e) {}
+    @try { NameOverlay(gChatBar, chat && gBigPfp && gTopOn); } @catch (__unused id e) {}
     gNavDebug = [NSString stringWithFormat:@"nav chat=%d bars=%d items: %@", chat, bars, [found componentsJoinedByString:@" "]];
 }
 
