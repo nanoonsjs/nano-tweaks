@@ -64,6 +64,20 @@ extern const CFStringRef kCFUserNotificationAlertMessageKey;
 extern const CFStringRef kCFUserNotificationDefaultButtonTitleKey;
 extern const CFStringRef kCFUserNotificationAlternateButtonTitleKey;
 
+// Daemons get a tiny memory limit by default: the screen buffers and the encoder went past it and
+// the system killed nanomirrord the moment mirroring started. Lift the limit for this process.
+typedef struct { int32_t priority; uint64_t user_data; } NMJetsamPriority;
+extern int memorystatus_control(uint32_t command, int32_t pid, uint32_t flags, void *buffer, size_t size);
+static void LiftMemoryLimit(void) {
+    pid_t me = getpid();
+    NMJetsamPriority pr = {19 /* critical */, 0};
+    int a = memorystatus_control(2 /* set priority */, me, 0, &pr, sizeof pr);
+    int b = memorystatus_control(5 /* high water mark */, me, (uint32_t)-1, NULL, 0);
+    int c = memorystatus_control(6 /* task limit, MB */, me, 1024, NULL, 0);
+    int d = memorystatus_control(16 /* not managed */, me, 0, NULL, 0);
+    fprintf(stderr, "memory limit: %d %d %d %d\n", a, b, c, d);
+}
+
 extern int IOPMAssertionCreateWithName(CFStringRef type, uint32_t level, CFStringRef name, uint32_t *assertionID);
 extern int IOPMAssertionRelease(uint32_t assertionID);
 
@@ -462,7 +476,7 @@ static void CaptureFrame(void) {
     gLastDirty = dirty; gLastSent = now;
 
     IOSurfaceRef s = gSurfaces[gSurfaceIndex];
-    gSurfaceIndex = (gSurfaceIndex + 1) % 3;
+    gSurfaceIndex = (gSurfaceIndex + 1) % 2;
     CARenderServerRenderDisplay(0, CFSTR("LCD"), s, 0, 0);
 
     if (!gUseJPEG && gEncoder) {
@@ -493,8 +507,10 @@ static void StartStreaming(void) {
         if (gStreaming) return;
         CGSize px = ScreenPixels();
         gW = (size_t)px.width; gH = (size_t)px.height;
-        for (int i = 0; i < 3; i++) { if (gSurfaces[i]) CFRelease(gSurfaces[i]); gSurfaces[i] = MakeSurface(gW, gH); }
+        for (int i = 0; i < 2; i++) { if (gSurfaces[i]) CFRelease(gSurfaces[i]); gSurfaces[i] = MakeSurface(gW, gH); }
+        Log(@"Screen buffers ready");
         if (!gUseJPEG && !StartEncoder()) gUseJPEG = YES;
+        Log(@"Encoder: %@", gUseJPEG ? @"JPEG" : @"H.264");
         gStreaming = YES; gLastDirty = -1; gForceKey = YES;
         gFrameTimer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, gCaptureQueue);
         int fps = gUseJPEG ? MIN(gFPS, 20) : gFPS;
@@ -755,6 +771,7 @@ static void Accept(int lfd) {
 int main(int argc, char **argv) {
     @autoreleasepool {
         signal(SIGPIPE, SIG_IGN);
+        LiftMemoryLimit();
         gHIDQueue = dispatch_queue_create("nanomirror.hid", DISPATCH_QUEUE_SERIAL);
         gSendQueue = dispatch_queue_create("nanomirror.send", DISPATCH_QUEUE_SERIAL);
         gNetQueue = dispatch_queue_create("nanomirror.net", DISPATCH_QUEUE_SERIAL);
