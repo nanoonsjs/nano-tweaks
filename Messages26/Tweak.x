@@ -996,6 +996,18 @@ static void StyleEntry(UIView *entry) {
         NSString *n = NSStringFromClass([v class]);
         if (v.bounds.size.width >= entry.bounds.size.width * 0.95 && ([v isKindOfClass:[UIVisualEffectView class]] || [n containsString:@"Background"] || [n containsString:@"Backdrop"] || [n containsString:@"Blur"]) && v.alpha > 0) v.alpha = 0;
     }
+    // 2.1.8: Liquid Glass (nya.lol) puts its own glass / blur band behind the message row (and puts it back if
+    // only faded): hidden at the layer, wherever it sits around the bar
+    { NSMutableArray *lq = [NSMutableArray arrayWithObject:entry.superview ?: entry]; int gq = 0;
+      while (lq.count && gq++ < 400) { UIView *v = lq.firstObject; [lq removeObjectAtIndex:0];
+          NSString *n = NSStringFromClass([v class]);
+          BOOL wide = v.bounds.size.width >= entry.bounds.size.width * 0.9;
+          if ([n hasPrefix:@"LG"] && ![v.accessibilityIdentifier isEqualToString:@"nano.glass"] && wide && v.tag != PLUS_TAG && v.tag != PILL_TAG && ![field isDescendantOfView:v]) {
+              if (!v.layer.hidden) v.layer.hidden = YES;
+              continue;
+          }
+          if (v == field || v.tag == PLUS_TAG || v.tag == PILL_TAG) continue;
+          [lq addObjectsFromArray:v.subviews]; } }
     if (entry.backgroundColor && CGColorGetAlpha(entry.backgroundColor.CGColor) > 0) entry.backgroundColor = UIColor.clearColor;
     for (UIView *p = entry.superview; p && ![p isKindOfClass:[UIWindow class]]; p = p.superview) {
         if (p.clipsToBounds && gRowOut) p.clipsToBounds = NO;
@@ -1160,8 +1172,13 @@ static void GlassBehind(UIView *v, CGFloat padX, CGFloat padY, BOOL circle) {
     if (inside && [v isKindOfClass:[UILabel class]] && [g isKindOfClass:[UIVisualEffectView class]]) {
         UILabel *src = (UILabel *)v, *m = [((UIVisualEffectView *)g).contentView viewWithTag:0x4D3236AA];
         if (!m) { m = [UILabel new]; m.tag = 0x4D3236AA; m.userInteractionEnabled = NO; [((UIVisualEffectView *)g).contentView addSubview:m]; }
-        if (src.attributedText.length) { if (![m.attributedText isEqualToAttributedString:src.attributedText]) m.attributedText = src.attributedText; }
-        else { m.text = src.text; m.font = src.font; m.textColor = src.textColor; }
+        // 2.1.8: drawn bold (iOS 26); only this copy is bold, so the real label never gets cut off
+        UIFont *bf = [UIFont systemFontOfSize:src.font.pointSize weight:UIFontWeightBold];
+        if (src.attributedText.length) {
+            NSMutableAttributedString *as = [src.attributedText mutableCopy];
+            [as addAttribute:NSFontAttributeName value:bf range:NSMakeRange(0, as.length)];
+            if (![m.attributedText isEqualToAttributedString:as]) m.attributedText = as;
+        } else { m.text = src.text; m.font = bf; m.textColor = src.textColor; }
         m.textAlignment = src.textAlignment; m.lineBreakMode = src.lineBreakMode; m.numberOfLines = src.numberOfLines;
         CGRect mf = CGRectOffset(src.bounds, -g.frame.origin.x, -g.frame.origin.y);
         if (!CGRectEqualToRect(m.frame, mf)) m.frame = mf;
@@ -1180,7 +1197,8 @@ static BOOL TheirsGlassNear(UIView *v, UIView *bar) {
         if (x.hidden || x.layer.hidden || x.alpha < 0.05) continue;
         if ([NSStringFromClass(x.class) isEqualToString:@"LGGlassView"] && ![x.accessibilityIdentifier isEqualToString:@"nano.glass"]) {
             CGRect g = [x convertRect:x.bounds toView:nil];
-            if (g.size.width < 140 && g.size.height < 80 && CGRectContainsPoint(CGRectInset(g, -12, -12), c)) return YES;
+            // its copy of a button can sit a little to the side of Apple's original: same row, close by
+            if (g.size.width < 140 && g.size.height < 80 && fabs(CGRectGetMidY(g) - c.y) < 30 && fabs(CGRectGetMidX(g) - c.x) < 80) return YES;
             continue;
         }
         [q addObjectsFromArray:x.subviews];
@@ -1508,10 +1526,22 @@ static void StyleOneNav(UINavigationBar *nb, NSMutableArray *found, BOOL chat) {
             // one exception: Liquid Glass leaves it bare, so it gets ours, unless theirs shows up on it.
             if ((left || right) && LGPresentNya()) {
                 BOOL ft = right && chat;
-                if (ft && !TheirsGlassNear(v, nb)) {
-                    GlassBehind(v, 7, 7, YES);
-                    FaceTimeMenuFade((UIControl *)v);
-                    [found addObject:@"R:ours(ft)"];
+                // decided once per button: Liquid Glass keeps its glass on some (the list's Edit) and leaves others
+                // bare (the chat's back button, FaceTime): bare ones get ours. Never switched back, so no flicker.
+                NSNumber *owner = objc_getAssociatedObject(v, "m26owner");
+                if (!owner || owner.intValue == 1) {
+                    if (TheirsGlassNear(v, nb)) owner = @2;
+                    else if (!owner) {
+                        NSNumber *seen = objc_getAssociatedObject(v, "m26seen");
+                        if (!seen) { seen = @(CACurrentMediaTime()); objc_setAssociatedObject(v, "m26seen", seen, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
+                        if (CACurrentMediaTime() - seen.doubleValue > 0.6) owner = @1;   // give theirs a moment to show up
+                    }
+                    if (owner) objc_setAssociatedObject(v, "m26owner", owner, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                }
+                if (owner.intValue == 1) {
+                    GlassBehind(v, left ? 10 : 7, 7, right);
+                    if (ft) FaceTimeMenuFade((UIControl *)v);
+                    [found addObject:left ? @"L:ours" : @"R:ours"];
                 } else {
                     [objc_getAssociatedObject(v, &kGlassKey) removeFromSuperview]; objc_setAssociatedObject(v, &kGlassKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                     [found addObject:left ? @"L:theirs" : @"R:theirs"];
@@ -1522,16 +1552,14 @@ static void StyleOneNav(UINavigationBar *nb, NSMutableArray *found, BOOL chat) {
         }
         if (chat && gBigPfp && [v isKindOfClass:[UILabel class]] && ((UILabel *)v).text.length && ((UILabel *)v).font.pointSize < 16 && fabs(CGRectGetMidX(f) - W / 2) < W * 0.25 && f.size.height < 30) {
             UILabel *l = (UILabel *)v;
-            // 2.1.6: bold like iOS 26
-            if (l.font.fontDescriptor.symbolicTraits & UIFontDescriptorTraitBold) {} else if (!l.attributedText.length || [l.attributedText attribute:NSFontAttributeName atIndex:0 effectiveRange:NULL] == nil) l.font = [UIFont systemFontOfSize:l.font.pointSize weight:UIFontWeightBold];
-            else { NSMutableAttributedString *as = [l.attributedText mutableCopy]; [as addAttribute:NSFontAttributeName value:[UIFont systemFontOfSize:l.font.pointSize weight:UIFontWeightBold] range:NSMakeRange(0, as.length)]; l.attributedText = as; }
             UIView *holder = l;
             // the label and its ">" share a small parent: cover both
             if (l.superview && l.superview.bounds.size.width < W * 0.7 && l.superview.bounds.size.height < 44 && l.superview != nb) holder = l.superview;
-            // 2.1.7: no capsule behind the name (it's just the bold name now)
-            [objc_getAssociatedObject(holder, &kGlassKey) removeFromSuperview]; objc_setAssociatedObject(holder, &kGlassKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            if ([holder.layer.mask.name isEqualToString:@"m26.namemask"]) holder.layer.mask = nil;
+            // 2.1.8: the glass capsule behind the name is back (iOS 26), with the name drawn bold on it
             gNameNow = holder;
+            GlassBehind(holder, 12, 6, NO);
+            if (!gNameGlass) gNameGlass = [NSHashTable weakObjectsHashTable];
+            [gNameGlass addObject:holder];
             [found addObject:[NSString stringWithFormat:@"name:%@", l.text]];
             continue;
         }
