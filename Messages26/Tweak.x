@@ -436,6 +436,7 @@ static UIImage *FileVoiceIcon(void);
 static void RecAttach(UIView *entry);   // AudioRec.h
 static void RecOpen(UIView *from);
 static BOOL Opt(NSString *k);
+static NSString *gBandDebug = @"-";
 static UIViewController *VVChat(void);   // VidVoice.h
 // 1.4.8: an app (Apple Cash, Audio...) still open under the field froze Messages when Camera was picked:
 // it's put away first
@@ -1001,6 +1002,7 @@ static void StyleEntry(UIView *entry) {
     // layer (fading it wasn't enough, it got put back). Views that hold the bar only lose their background color.
     static CFTimeInterval lastSweep;
     if (CACurrentMediaTime() - lastSweep > 0.4) { lastSweep = CACurrentMediaTime();
+      NSMutableArray *band = [NSMutableArray array];   // 2.2: what's drawn down there (debug "band:")
       UIView *plusV = [entry viewWithTag:PLUS_TAG], *pillV = [entry viewWithTag:PILL_TAG];
       CGRect eR = [entry convertRect:entry.bounds toView:nil];
       CGFloat fieldTop = CGRectGetMinY([field convertRect:field.bounds toView:nil]);
@@ -1017,9 +1019,19 @@ static void StyleEntry(UIView *entry) {
               BOOL strip = r.size.width >= SW * 0.9 && CGRectGetMinY(r) >= top && CGRectGetMaxY(r) >= SH - 2 && r.size.height < 260 && r.size.height > 20 && v != win;
               if (strip) {
                   NSString *cn = NSStringFromClass([v class]);
+                  if (band.count < 14) [band addObject:[NSString stringWithFormat:@"%@%@ %.0f@%.0f%@%@", holds ? @"*" : @"", [cn substringToIndex:MIN((NSUInteger)24, cn.length)], r.size.height, CGRectGetMinY(r), v.layer.hidden ? @" H" : @"", v.alpha < 0.05 ? @" a0" : @""]];
                   if (holds) {
                       if (v.backgroundColor && CGColorGetAlpha(v.backgroundColor.CGColor) > 0.02) v.backgroundColor = UIColor.clearColor;
                       if (v.layer.backgroundColor && CGColorGetAlpha(v.layer.backgroundColor) > 0.02) v.layer.backgroundColor = NULL;
+                      // 2.2: liquid glass tweaks draw straight into layers (no view of their own): full-width layers
+                      // in the views that hold the bar, that aren't a view's own layer, are hidden
+                      for (CALayer *ly in [v.layer.sublayers copy]) {
+                          if ([ly.delegate isKindOfClass:[UIView class]] || ly.hidden) continue;
+                          CGRect lr = [v.layer convertRect:ly.frame toLayer:win.layer];
+                          NSString *ln = NSStringFromClass(ly.class);
+                          if (band.count < 14) [band addObject:[NSString stringWithFormat:@"L:%@ %.0fx%.0f@%.0f", [ln substringToIndex:MIN((NSUInteger)22, ln.length)], lr.size.width, lr.size.height, CGRectGetMinY(lr)]];
+                          if (lr.size.width >= SW * 0.9 && CGRectGetMaxY(lr) >= SH - 2 && lr.size.height > 20) ly.hidden = YES;
+                      }
                   } else if ([v isKindOfClass:[UIVisualEffectView class]] || [cn hasPrefix:@"LG"] || [cn containsString:@"Background"] || [cn containsString:@"Backdrop"] || [cn containsString:@"Blur"] || [cn containsString:@"EdgeEffect"]
                              || (v.backgroundColor && CGColorGetAlpha(v.backgroundColor.CGColor) > 0.02) || v.layer.contents) {
                       if (!v.layer.hidden) v.layer.hidden = YES;
@@ -1028,7 +1040,8 @@ static void StyleEntry(UIView *entry) {
               }
               if (!holds && CGRectGetMaxY(r) < top) continue;   // nothing down there
               [q addObjectsFromArray:v.subviews]; }
-      } }
+      }
+      gBandDebug = band.count ? [band componentsJoinedByString:@", "] : @"-"; }
     if (entry.backgroundColor && CGColorGetAlpha(entry.backgroundColor.CGColor) > 0) entry.backgroundColor = UIColor.clearColor;
     for (UIView *p = entry.superview; p && ![p isKindOfClass:[UIWindow class]]; p = p.superview) {
         if (p.clipsToBounds && gRowOut) p.clipsToBounds = NO;
@@ -1691,10 +1704,11 @@ static CGRect NameDrawn(UIView *name, CGRect r, UIView *host) {
 // 2.1.9: Kamali › on a glass capsule under the photo (iOS 26), drawn by Messages26 itself: Messages' own
 // name label can be hidden or copied by a liquid glass tweak, so the capsule doesn't depend on it.
 #define NAMEPILL_TAG (GLASS_TAG + 21)
+static BOOL gChatLeaving;   // 2.2: the chat is going away (back to the list): no name capsule, not even for a frame
 static void NameOverlay(UINavigationBar *nb, BOOL show) {
     if (!nb) return;
     UIView *pill = [nb viewWithTag:NAMEPILL_TAG];
-    if (!show) { [pill removeFromSuperview]; return; }
+    if (!show || gChatLeaving) { [pill removeFromSuperview]; return; }
     CGFloat W = nb.bounds.size.width;
     // the name: the small centered label in the bar (even when hidden)
     UILabel *lab = nil;
@@ -1727,18 +1741,13 @@ static void NameOverlay(UINavigationBar *nb, BOOL show) {
     chev.tintColor = [UIColor colorWithWhite:dark ? 1 : 0 alpha:0.45];
     CGFloat tw = MIN(W * 0.6, ceil([t sizeThatFits:CGSizeMake(1000, 30)].width)), h = 30, pad = 13;
     CGFloat w = pad + tw + 4 + 7 + pad - 2;
-    // under the photo, else where Messages drew the name
+    // 2.2: right over Messages' own name (it was showing under the capsule, two names), else under the photo
     CGFloat cy;
+    CGRect nr = NameDrawn(lab, [lab convertRect:lab.bounds toView:nb], nb);
     UIView *av = gAvatarV;
-    if (av.window == nb.window && av.window) {
-        CGRect ar = [av convertRect:av.bounds toView:nb];
-        CGAffineTransform at = av.transform;
-        if (!CGAffineTransformIsIdentity(at)) ar = [av.superview convertRect:av.frame toView:nb];
-        cy = CGRectGetMaxY(ar) + 4 + h / 2;
-    } else {
-        CGRect r = NameDrawn(lab, [lab convertRect:lab.bounds toView:nb], nb);
-        cy = CGRectGetMidY(r);
-    }
+    if (nr.size.height > 4) cy = CGRectGetMidY(nr);
+    else if (av.window == nb.window && av.window) cy = CGRectGetMaxY([av.superview convertRect:av.frame toView:nb]) + 4 + h / 2;
+    else cy = CGRectGetMidY([lab convertRect:lab.bounds toView:nb]);
     CGRect pf = CGRectIntegral(CGRectMake(W / 2 - w / 2, cy - h / 2, w, h));
     if (!CGRectEqualToRect(pill.frame, pf)) {
         pill.frame = pf; pill.layer.cornerRadius = h / 2; RimFit(pill, dark);
@@ -1749,6 +1758,19 @@ static void NameOverlay(UINavigationBar *nb, BOOL show) {
     pill.hidden = NO;
     for (UIView *p = pill.superview; p && ![p isKindOfClass:[UIWindow class]]; p = p.superview) { if (p.clipsToBounds) p.clipsToBounds = NO; if (p == nb) break; }
     if (nb.clipsToBounds) nb.clipsToBounds = NO;
+}
+
+static void (*origChatWillDis)(id, SEL, BOOL);
+static void ChatWillDis(UIViewController *self, SEL _cmd, BOOL an) {
+    gChatLeaving = YES;
+    UINavigationBar *nb = self.navigationController.navigationBar ?: gChatBar;
+    [[nb viewWithTag:NAMEPILL_TAG] removeFromSuperview];
+    origChatWillDis(self, _cmd, an);
+}
+static void (*origChatWillApp)(id, SEL, BOOL);
+static void ChatWillApp(UIViewController *self, SEL _cmd, BOOL an) {
+    gChatLeaving = NO;
+    origChatWillApp(self, _cmd, an);
 }
 
 static void StyleNav(UIWindow *w) {
@@ -5964,6 +5986,7 @@ static void Tick(void) {
     l.text = [l.text stringByAppendingFormat:@"\n %@ %@\n %@\n %@", gBubbleDebug, gReplyDebug, gToDebug, gTitleDebug];
     l.text = [l.text stringByAppendingFormat:@"\n %@ | %@", gFrameDebug, gFeatDebug];
     l.text = [l.text stringByAppendingFormat:@"\n %@ tab=%@ head=%ld child=%ld\n sections: %@\n edit: %@", gDetDebug, gDetTab, (long)gHeadRowSection, (long)gChildRowSection, gSnapDebug, gEditDebug];
+    l.text = [l.text stringByAppendingFormat:@"\n band: %@", gBandDebug];
     CGSize s = [l sizeThatFits:CGSizeMake(w.bounds.size.width - 24, 800)];
     {
         NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
@@ -6070,6 +6093,9 @@ static void MsgAuthCancel(CFNotificationCenterRef c, void *o, CFNotificationName
         }
         MSHookMessageEx([UITextView class], @selector(setTextContainerInset:), (IMP)TVInset, (IMP *)&origTVInset);
         @try { HookThemes(); } @catch (__unused id ex) {}
+        { Class CC2 = NSClassFromString(@"CKChatController");
+          if (CC2) { MSHookMessageEx(CC2, @selector(viewWillDisappear:), (IMP)ChatWillDis, (IMP *)&origChatWillDis);
+                     MSHookMessageEx(CC2, @selector(viewWillAppear:), (IMP)ChatWillApp, (IMP *)&origChatWillApp); } }
         @try { HookDetailsTable(); } @catch (__unused id ex) {}
         @try { HookConfirmDetails(); } @catch (__unused id ex) {}
         @try { StartVidVoice(); } @catch (__unused id ex) {}
