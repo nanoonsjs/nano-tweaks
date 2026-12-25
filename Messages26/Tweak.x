@@ -235,7 +235,7 @@ static BOOL gInsOn = NO;   // 1.7.2: Conversation Insights (Settings app → Mes
 static BOOL gViewerOn = YES;   // 1.3: iOS 26 photo / video viewer (MsgViewer.h)
 static BOOL gAudioBig = YES, gSpeakerOn = YES, gContactAnim = YES;
 static NSString *gMVDebug = @"viewer: -", *gMVItems = @"", *gMVPans = @"";   // viewer debug (MsgViewer.h)
-static void M26FTInstall(UIButton *b);   // 1.3.1: bigger audio bubbles, audio messages on the speaker (MsgAudio.h)
+static void M26FTInstall(UIButton *b) __attribute__((unused));   // 1.3.1: bigger audio bubbles, audio messages on the speaker (MsgAudio.h)
 static BOOL PrefBool(NSDictionary *file, NSString *key, BOOL def) {
     id v = file[key];
     if (!v) { CFPropertyListRef cf = CFPreferencesCopyAppValue((__bridge CFStringRef)key, DOM); if (cf) v = (__bridge_transfer id)cf; }
@@ -1426,7 +1426,7 @@ static void StyleOneNav(UINavigationBar *nb, NSMutableArray *found, BOOL chat) {
                     [ls addObjectsFromArray:x.subviews]; }
             }
             // FaceTime: Audio / Video open in one glass panel that grows out of the button
-            if (right && chat && [v isKindOfClass:[UIButton class]] && ((UIButton *)v).menu) M26FTInstall((UIButton *)v);
+            // 2.1.4: no FaceTime glass-panel animation any more: Apple's own menu opens (a liquid glass tweak styles it)
             if (right && gSearchOn && !chat) {
                 UIViewController *lv = SearchList();
                 if (lv && lv.navigationController.navigationBar == nb && lv.navigationController.topViewController == lv && v.tag != GEAR_TAG) {

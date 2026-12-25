@@ -89,20 +89,6 @@
 			<key>defaults</key>
 			<string>com.user.photos26</string>
 			<key>key</key>
-			<string>deletecard</string>
-			<key>label</key>
-			<string>iOS 26 Delete</string>
-		</dict>
-		<dict>
-			<key>PostNotification</key>
-			<string>com.user.photos26/prefschanged</string>
-			<key>cell</key>
-			<string>PSSwitchCell</string>
-			<key>default</key>
-			<true/>
-			<key>defaults</key>
-			<string>com.user.photos26</string>
-			<key>key</key>
 			<string>topbar</string>
 			<key>label</key>
 			<string>Glass Top Buttons</string>

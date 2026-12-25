@@ -154,7 +154,7 @@ static void LoadPrefs(void) {
     gMessagesPref = PrefBool(f, @"messages", YES);
     gCameraPref = PrefBool(f, @"camera", YES);
     gFramePref = PrefBool(f, @"frame", YES);
-    gDeleteCardPref = PrefBool(f, @"deletecard", YES);
+    gDeleteCardPref = NO;   // 3.5: the glass Delete card is gone: Apple's own delete sheet (works with any liquid glass tweak)
     if (gInMessages && !gInCamera && !gMessagesPref) gEnabled = NO;
     if (gInCamera && !gCameraPref) gEnabled = NO;
 }
