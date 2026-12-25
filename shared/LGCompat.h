@@ -17,14 +17,22 @@ static NSHashTable *gLGHidden;    // LiquidAss views we hid (weak), so they come
 static NSHashTable *gLGKeepHidden; // LiquidAss views that must stay hidden (our own glass chosen there)
 static dispatch_source_t gLGTimer;   // a plain timer, so no class names clash between our tweaks
 
-static BOOL LGPresent(void) {
+// LiquidAss (dylv) or Liquid Glass (nya.lol): either one, or both, can be installed
+static BOOL LGPresentLA(void) {
     static int v = -1;
     if (v < 0) v = (NSClassFromString(@"LGButtonView") || NSClassFromString(@"LGLiveBackdropView")) ? 1 : 0;
     return v == 1;
 }
+static BOOL LGPresentNya(void) {
+    static int v = -1;
+    if (v < 0) { Class c = NSClassFromString(@"LGGlassView"); v = (c && NSClassFromString(@"LGSharedGlass") && [c instancesRespondToSelector:NSSelectorFromString(@"setCornerRadius:")]) ? 1 : 0; }
+    return v == 1;
+}
+static BOOL LGPresent(void) { return LGPresentLA() || LGPresentNya(); }
 static BOOL LGIsTheirs(UIView *v) {
-    if ([v.accessibilityIdentifier isEqualToString:@"nano.glass"]) return NO;   // LiquidAss's glass class, but placed by us
+    if ([v.accessibilityIdentifier isEqualToString:@"nano.glass"]) return NO;   // their glass class, but placed by us
     NSString *n = NSStringFromClass(v.class);
+    if ([n isEqualToString:@"LGGlassView"]) return YES;   // Liquid Glass (nya.lol): every glass it draws is one of these
     return [n hasPrefix:@"LG"] && ([n hasSuffix:@"ButtonView"] || [n hasSuffix:@"BackdropView"] || [n hasSuffix:@"PhysicsView"] || [n hasSuffix:@"PillView"] || [n hasSuffix:@"BlurView"]);
 }
 // if their view wraps the button's icon or title, it isn't just glass: leave it and look inside it instead
@@ -90,9 +98,57 @@ static NSArray *LGTheirsOn(UIView *g) {
     }
     return out;
 }
+// Liquid Glass (nya.lol) leaves its glass behind bar buttons that are hidden (a button one of our tweaks took
+// away, like Music's old Edit button): an empty glass circle. Those are faded out until a button shows again.
+static NSHashTable *gLGEmpty;
+static BOOL LGHasContentAt(UIView *root, CGRect R) {
+    NSMutableArray *q = [NSMutableArray arrayWithObject:root]; int n = 0;
+    while (q.count && n++ < 600) {
+        UIView *x = q.firstObject; [q removeObjectAtIndex:0];
+        if (x.hidden || x.alpha < 0.02) continue;
+        BOOL content = ([x isKindOfClass:[UILabel class]] && ((UILabel *)x).text.length) || ([x isKindOfClass:[UIImageView class]] && ((UIImageView *)x).image);
+        if (content && !LGIsTheirs(x) && LGVisible(x)) {
+            CGRect c = [x convertRect:x.bounds toView:nil];
+            if (c.size.width > 1 && CGRectContainsPoint(CGRectInset(R, -2, -2), CGPointMake(CGRectGetMidX(c), CGRectGetMidY(c)))) return YES;
+        }
+        [q addObjectsFromArray:x.subviews];
+    }
+    return NO;
+}
+static void LGEmptyPass(void) {
+    if (!LGPresentNya()) return;
+    if (!gLGEmpty) gLGEmpty = [NSHashTable weakObjectsHashTable];
+    NSMutableArray *bars = [NSMutableArray array];
+    for (UIWindow *w in UIApplication.sharedApplication.windows) {
+        if (w.hidden) continue;
+        NSMutableArray *q = [NSMutableArray arrayWithObject:w]; int n = 0;
+        while (q.count && n++ < 1500) {
+            UIView *v = q.firstObject; [q removeObjectAtIndex:0];
+            if ([v isKindOfClass:[UINavigationBar class]] || [v isKindOfClass:[UIToolbar class]]) { [bars addObject:v]; continue; }
+            if (v.hidden) continue;
+            [q addObjectsFromArray:v.subviews];
+        }
+    }
+    for (UIView *bar in bars) {
+        NSMutableArray *q = [NSMutableArray arrayWithObject:bar]; int n = 0;
+        while (q.count && n++ < 400) {
+            UIView *v = q.firstObject; [q removeObjectAtIndex:0];
+            if ([NSStringFromClass(v.class) isEqualToString:@"LGGlassView"] && LGIsTheirs(v)) {
+                CGRect R = [v convertRect:v.bounds toView:nil];
+                BOOL small = R.size.width > 4 && R.size.width < 140 && R.size.height < 70;   // a button's glass, not the bar's
+                BOOL empty = small && v.window && !LGHasContentAt(bar, R);
+                if (empty) { if (v.alpha != 0) v.alpha = 0; [gLGEmpty addObject:v]; }
+                else if ([gLGEmpty containsObject:v]) { v.alpha = 1; [gLGEmpty removeObject:v]; }
+                continue;
+            }
+            [q addObjectsFromArray:v.subviews];
+        }
+    }
+}
 // Compatibility on: LiquidAss's glass wins, ours steps aside where both would be.
 // Compatibility off: ours wins, LiquidAss's glass under it is hidden.
 static void LGCompatPass(void) {
+    LGEmptyPass();
     for (UIView *g in [gLGOurs allObjects]) {
         if (!g.window || g.hidden) { continue; }
         NSArray *theirs = LGTheirsOn(g);
@@ -106,14 +162,18 @@ static void LGCompatPass(void) {
     }
     if (gLGCompatOn) for (UIView *v in [gLGHidden allObjects]) if (![gLGKeepHidden containsObject:v]) LGSetHidden(v, NO);   // give theirs back
 }
-static void LGCompatRegister(UIView *v) {
-    if (!v || !LGPresent()) return;
-    if (!gLGOurs) gLGOurs = [NSHashTable weakObjectsHashTable];
-    [gLGOurs addObject:v];
-    if (!gLGTimer) {
+static void LGCompatStart(void) {
+    if (!LGPresent() || gLGTimer) return;
+    {
         gLGTimer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
         dispatch_source_set_timer(gLGTimer, dispatch_time(DISPATCH_TIME_NOW, 0), (uint64_t)(0.35 * NSEC_PER_SEC), (uint64_t)(0.05 * NSEC_PER_SEC));
         dispatch_source_set_event_handler(gLGTimer, ^{ @try { LGCompatPass(); } @catch (__unused id e) {} });
         dispatch_resume(gLGTimer);
     }
+}
+static void LGCompatRegister(UIView *v) {
+    if (!v || !LGPresent()) return;
+    if (!gLGOurs) gLGOurs = [NSHashTable weakObjectsHashTable];
+    [gLGOurs addObject:v];
+    LGCompatStart();
 }

@@ -1087,7 +1087,7 @@ static NSArray *IOS26MenuChildren(NSArray *children, UIMenuOptions options) {
     if ([top respondsToSelector:@selector(setPreferredElementSize:)]) {
         // medium: icon over title, side by side. LiquidAss's menus stretch that row huge, so with LiquidAss
         // the three stay at the top as their own section of normal rows; everything else is laid out the same.
-        if (!(gLGCompatOn && LGPresent())) ((void (*)(id, SEL, NSInteger))objc_msgSend)(top, @selector(setPreferredElementSize:), 1);
+        if (!(gLGCompatOn && LGPresentLA())) ((void (*)(id, SEL, NSInteger))objc_msgSend)(top, @selector(setPreferredElementSize:), 1);
         NSArray *rest = WithoutElements(children, [NSSet setWithArray:row]);
         UIAction *pin = PinMenuAction();
         if (pin) rest = [rest arrayByAddingObject:[UIMenu menuWithTitle:@"" image:nil identifier:@"com.user.musicpill.pin" options:UIMenuOptionsDisplayInline children:@[pin]]];
@@ -1295,6 +1295,7 @@ static CGAffineTransform PillTransform(UIView *m) {
     // Scaling shrinks around the center; shift down a bit so a smaller pill
     // keeps the same small gap above the tab bar instead of floating up.
     CGFloat ty = 4.5 + H * (1 - s) / 2;   // 1.6.3: 6pt lower again, closer to the tab bar
+    if (LGPresentNya() && !LGPresentLA()) ty -= 11;   // 1.21: Liquid Glass (nya.lol) already moves Music's bar down: same gap above the tab bar as with LiquidAss
     ty += gPillDrop;   // 1.18: Lower Pill setting (Music's own bar moves with it, so taps still land)
     // 1.19: Pill Width setting: only the width grows (our pill draws itself at its new size; Music's own bar,
     // hidden underneath, just stretches so taps still land everywhere on it)
@@ -8973,4 +8974,6 @@ static void ShareNowPlayingFwd(UIView *from) { ShareNowPlaying(from); }
     HookResponses();
     HookSymbolButton();
     dispatch_async(dispatch_get_main_queue(), ^{ StartWatchdog(); StartExtras(); StartLandscape(); StartPeek(); });
+    // 1.21: Liquid Glass (nya.lol): empty glass left where a bar button was taken away (the old Edit button) fades out
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ LGCompatStart(); });
 }

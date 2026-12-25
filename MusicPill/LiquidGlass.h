@@ -864,7 +864,8 @@ static BOOL MPIsLGGlass(UIView *v) { return [v.accessibilityIdentifier isEqualTo
 static UIView *MPLGMake(CGRect f) {
     Class c = MPLGClass(); if (!c) return nil;
     UIView *v = nil;
-    @try { v = ((id (*)(id, SEL, CGRect, id, id))objc_msgSend)([c alloc], NSSelectorFromString(@"initWithFrame:groupName:filterType:"), f, nil, kMPTabFilter); }
+    if (NGIsNya()) { @try { v = [[c alloc] initWithFrame:f]; } @catch (__unused id e) { v = nil; } }   // 1.21: Liquid Glass (nya.lol)
+    else @try { v = ((id (*)(id, SEL, CGRect, id, id))objc_msgSend)([c alloc], NSSelectorFromString(@"initWithFrame:groupName:filterType:"), f, nil, kMPTabFilter); }
     @catch (__unused id e) { v = nil; }
     if (!v) return nil;
     v.userInteractionEnabled = NO;
@@ -883,6 +884,7 @@ static void MPLGFit(UIView *v, CGRect f, CGFloat radius) {
     if (!CGRectEqualToRect(v.frame, f)) v.frame = f;
     if (rc) v.layer.cornerRadius = radius;
     if (!animating) [CATransaction commit];
+    if (rc || [objc_getAssociatedObject(v, "ngNyaR") doubleValue] != radius) { NGNyaRadius(v, radius); objc_setAssociatedObject(v, "ngNyaR", @(radius), OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
     @try {
         if ([v respondsToSelector:NSSelectorFromString(@"applyFilters")]) ((void (*)(id, SEL))objc_msgSend)(v, NSSelectorFromString(@"applyFilters"));
         if (rc && [v respondsToSelector:NSSelectorFromString(@"updateSpecular")]) ((void (*)(id, SEL))objc_msgSend)(v, NSSelectorFromString(@"updateSpecular"));
@@ -895,6 +897,7 @@ static void MPLGFit(UIView *v, CGRect f, CGFloat radius) {
 #define MPLG_TINT_TAG 0x4D504C54
 static void MPLGStyle(UIView *lgv, CGFloat t, BOOL light) {
     if (!lgv) return;
+    if (NGIsNya()) return;   // 1.21: Liquid Glass (nya.lol) draws its own look
     t = MAX(0, MIN(1, t));
     CGRect b = lgv.bounds; CGFloat r = lgv.layer.cornerRadius;
     UIView *bl = nil, *tn = nil;

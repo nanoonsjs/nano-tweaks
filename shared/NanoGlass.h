@@ -16,13 +16,25 @@
 #import <objc/runtime.h>
 #import <objc/message.h>
 
+// 2026-12: Liquid Glass by nya.lol works too: its LGGlassView (a plain UIView that draws the glass itself).
+// LiquidAss wins when both are installed (its glass was what every tweak was tuned for).
+static BOOL gNGNya;
 static Class NGClass(void) {
     static Class c;
     if (!c) {
         Class k = NSClassFromString(@"LGLiveBackdropView");
         if (k && [k instancesRespondToSelector:NSSelectorFromString(@"initWithFrame:groupName:filterType:")]) c = k;
+        else {
+            Class n = NSClassFromString(@"LGGlassView");
+            if (n && NSClassFromString(@"LGSharedGlass") && [n isSubclassOfClass:[UIView class]] && [n instancesRespondToSelector:NSSelectorFromString(@"setCornerRadius:")]) { c = n; gNGNya = YES; }
+        }
     }
     return c;
+}
+static BOOL NGIsNya(void) { return NGClass() && gNGNya; }
+static void NGNyaRadius(UIView *v, CGFloat r) {
+    if (!gNGNya || ![NSStringFromClass(v.class) isEqualToString:@"LGGlassView"]) return;
+    @try { ((void (*)(id, SEL, double))objc_msgSend)(v, NSSelectorFromString(@"setCornerRadius:"), r); } @catch (__unused id e) {}
 }
 static CGFloat gNGFrost = 0;   // no extra frost: the blur is LiquidAss's own (its settings apply everywhere)
 static BOOL gNGOff, gNGLoaded;   // (gNGOff stays NO; the pair are also used as keys below)
@@ -34,7 +46,8 @@ static BOOL NGIsGlass(UIView *v) { return [v.accessibilityIdentifier isEqualToSt
 static UIView *NGMake(CGRect f) {
     Class c = NGClass(); if (!c) return nil;
     UIView *v = nil;
-    @try { v = ((id (*)(id, SEL, CGRect, id, id))objc_msgSend)([c alloc], NSSelectorFromString(@"initWithFrame:groupName:filterType:"), f, nil, @"dylv.liquidglass.tabbar"); }
+    if (gNGNya) { @try { v = [[c alloc] initWithFrame:f]; } @catch (__unused id e) { v = nil; } }
+    else @try { v = ((id (*)(id, SEL, CGRect, id, id))objc_msgSend)([c alloc], NSSelectorFromString(@"initWithFrame:groupName:filterType:"), f, nil, @"dylv.liquidglass.tabbar"); }
     @catch (__unused id e) { v = nil; }
     if (!v) return nil;
     v.userInteractionEnabled = NO;
@@ -51,6 +64,7 @@ static void NGFit(UIView *v, CGRect f, CGFloat radius) {
     if (!CGRectEqualToRect(v.frame, f)) v.frame = f;
     if (rc) v.layer.cornerRadius = radius;
     [CATransaction commit];
+    if (rc || [objc_getAssociatedObject(v, "ngNyaR") doubleValue] != radius) { NGNyaRadius(v, radius); objc_setAssociatedObject(v, "ngNyaR", @(radius), OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
     @try {
         if ([v respondsToSelector:NSSelectorFromString(@"applyFilters")]) ((void (*)(id, SEL))objc_msgSend)(v, NSSelectorFromString(@"applyFilters"));
         if (rc && [v respondsToSelector:NSSelectorFromString(@"updateSpecular")]) ((void (*)(id, SEL))objc_msgSend)(v, NSSelectorFromString(@"updateSpecular"));
@@ -59,6 +73,7 @@ static void NGFit(UIView *v, CGRect f, CGFloat radius) {
 // frost: a blur (a backdrop layer, no class needed) and a tint, inside the glass, under its rim and shine
 static void NGStyle(UIView *lgv, CGFloat t, BOOL light) {
     if (!lgv) return;
+    if (gNGNya) return;   // Liquid Glass (nya.lol) draws its own look; our frost would sit on top of it
     t = MAX(0, MIN(1, t));
     CGRect b = lgv.bounds; CGFloat r = lgv.layer.cornerRadius;
     CALayer *bl = nil, *tn = nil;
