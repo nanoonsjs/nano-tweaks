@@ -1170,6 +1170,71 @@ static void GlassBehind(UIView *v, CGFloat padX, CGFloat padY, BOOL circle) {
     }
     for (UIView *p = host; p && ![p isKindOfClass:[UIWindow class]]; p = p.superview) { if (p.clipsToBounds) p.clipsToBounds = NO; if ([p isKindOfClass:[UINavigationBar class]]) break; }
 }
+// 2.1.7: is Liquid Glass (nya.lol) already showing its glass on this button? (its copy can sit a bit off)
+static BOOL TheirsGlassNear(UIView *v, UIView *bar) {
+    CGRect R = [v convertRect:v.bounds toView:nil];
+    CGPoint c = CGPointMake(CGRectGetMidX(R), CGRectGetMidY(R));
+    NSMutableArray *q = [NSMutableArray arrayWithObject:bar.superview ?: bar]; int n = 0;
+    while (q.count && n++ < 800) {
+        UIView *x = q.firstObject; [q removeObjectAtIndex:0];
+        if (x.hidden || x.layer.hidden || x.alpha < 0.05) continue;
+        if ([NSStringFromClass(x.class) isEqualToString:@"LGGlassView"] && ![x.accessibilityIdentifier isEqualToString:@"nano.glass"]) {
+            CGRect g = [x convertRect:x.bounds toView:nil];
+            if (g.size.width < 140 && g.size.height < 80 && CGRectContainsPoint(CGRectInset(g, -12, -12), c)) return YES;
+            continue;
+        }
+        [q addObjectsFromArray:x.subviews];
+    }
+    return NO;
+}
+// 2.1.7: FaceTime's glass fades away while its Audio / Video menu is open, and comes back when it closes
+@interface M26FTFade : NSObject
++ (instancetype)shared;
+@end
+@implementation M26FTFade
++ (instancetype)shared { static M26FTFade *t; static dispatch_once_t o; dispatch_once(&o, ^{ t = [M26FTFade new]; }); return t; }
+static BOOL MenuShowing(UIWindow *w) {
+    for (UIWindow *win in UIApplication.sharedApplication.windows) {
+        if (win.hidden) continue;
+        NSMutableArray *q = [NSMutableArray arrayWithObject:win]; int n = 0;
+        while (q.count && n++ < 300) { UIView *x = q.firstObject; [q removeObjectAtIndex:0];
+            NSString *cn = NSStringFromClass(x.class);
+            if (([cn containsString:@"ContextMenuContainer"] || [cn containsString:@"ContextMenuPlatter"] || [cn containsString:@"_UIContextMenuView"]) && !x.hidden && x.alpha > 0.05) return YES;
+            [q addObjectsFromArray:x.subviews]; }
+    }
+    (void)w;
+    return NO;
+}
+- (void)down:(UIControl *)c {
+    UIView *g = objc_getAssociatedObject(c, &kGlassKey);
+    if (!g) return;
+    [UIView animateWithDuration:0.18 delay:0 options:UIViewAnimationOptionBeginFromCurrentState animations:^{ g.alpha = 0; } completion:nil];
+    __block int ticks = 0;
+    __weak UIControl *wc = c;
+    __block void (^check)(void);
+    __weak __block void (^weakCheck)(void);
+    check = ^{
+        UIControl *cc = wc; UIView *gg = cc ? objc_getAssociatedObject(cc, &kGlassKey) : nil;
+        if (!gg) return;
+        ticks++;
+        // give the menu a moment to appear, then wait for it to close
+        if (ticks < 3 || (MenuShowing(cc.window) && ticks < 240) || cc.tracking) {
+            void (^again)(void) = weakCheck;
+            if (again) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)), dispatch_get_main_queue(), again);
+            return;
+        }
+        [UIView animateWithDuration:0.28 delay:0 options:UIViewAnimationOptionBeginFromCurrentState animations:^{ gg.alpha = 1; } completion:nil];
+    };
+    weakCheck = check;
+    objc_setAssociatedObject(c, "m26ftcheck", check, OBJC_ASSOCIATION_COPY_NONATOMIC);
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)), dispatch_get_main_queue(), check);
+}
+@end
+static void FaceTimeMenuFade(UIControl *c) {
+    if (objc_getAssociatedObject(c, "m26ftfade")) return;
+    objc_setAssociatedObject(c, "m26ftfade", @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    [c addTarget:[M26FTFade shared] action:@selector(down:) forControlEvents:UIControlEventTouchDown];
+}
 static NSHashTable *gFaded;   // bar backgrounds we hid
 static void UndoNav(void) {
     for (UIView *v in [gStyled allObjects]) { if ([v.layer.mask.name isEqualToString:@"m26.namemask"]) v.layer.mask = nil; [objc_getAssociatedObject(v, &kGlassKey) removeFromSuperview]; objc_setAssociatedObject(v, &kGlassKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
@@ -1213,6 +1278,8 @@ static __weak UINavigationBar *gChatBar;
 static void TopBlur(UINavigationBar *nb) {
     UIView *host = nb.superview;
     if (!host) return;
+    // 2.1.7: the real iOS 26 Messages has no blur up there: it's an option now (Messages26 settings → Top Blur), off by default
+    if (!Opt(@"topblur")) { [[host viewWithTag:GLASS_TAG + 7] removeFromSuperview]; return; }
     UIVisualEffectView *b = (UIVisualEffectView *)[host viewWithTag:GLASS_TAG + 7];
     if (!b) {
         b = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemThinMaterial]];
@@ -1436,11 +1503,19 @@ static void StyleOneNav(UINavigationBar *nb, NSMutableArray *found, BOOL chat) {
                     continue;
                 }
             }
-            // 2.1.6: Liquid Glass (nya.lol) draws the FaceTime button itself (glass and icon): ours stays off it
-            if (right && chat && LGPresentNya()) {
-                [objc_getAssociatedObject(v, &kGlassKey) removeFromSuperview]; objc_setAssociatedObject(v, &kGlassKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-                LGKeepTheirs(v);
-                [found addObject:@"R:theirs"];
+            // 2.1.7: Liquid Glass (nya.lol) draws the top-bar buttons itself (it makes its own copy of each one), so
+            // Messages26 draws no glass of its own there: two owners was the flicker. The FaceTime button is the
+            // one exception: Liquid Glass leaves it bare, so it gets ours, unless theirs shows up on it.
+            if ((left || right) && LGPresentNya()) {
+                BOOL ft = right && chat;
+                if (ft && !TheirsGlassNear(v, nb)) {
+                    GlassBehind(v, 7, 7, YES);
+                    FaceTimeMenuFade((UIControl *)v);
+                    [found addObject:@"R:ours(ft)"];
+                } else {
+                    [objc_getAssociatedObject(v, &kGlassKey) removeFromSuperview]; objc_setAssociatedObject(v, &kGlassKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                    [found addObject:left ? @"L:theirs" : @"R:theirs"];
+                }
                 continue;
             }
             if (left || right) { GlassBehind(v, left ? 10 : 7, right ? 7 : 7, right); [found addObject:[NSString stringWithFormat:@"%@%@", left ? @"L:" : @"R:", cn]]; continue; }
@@ -1453,9 +1528,9 @@ static void StyleOneNav(UINavigationBar *nb, NSMutableArray *found, BOOL chat) {
             UIView *holder = l;
             // the label and its ">" share a small parent: cover both
             if (l.superview && l.superview.bounds.size.width < W * 0.7 && l.superview.bounds.size.height < 44 && l.superview != nb) holder = l.superview;
-            GlassBehind(holder, 12, 6, NO);
-            if (!gNameGlass) gNameGlass = [NSHashTable weakObjectsHashTable];
-            [gNameGlass addObject:holder];
+            // 2.1.7: no capsule behind the name (it's just the bold name now)
+            [objc_getAssociatedObject(holder, &kGlassKey) removeFromSuperview]; objc_setAssociatedObject(holder, &kGlassKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            if ([holder.layer.mask.name isEqualToString:@"m26.namemask"]) holder.layer.mask = nil;
             gNameNow = holder;
             [found addObject:[NSString stringWithFormat:@"name:%@", l.text]];
             continue;
@@ -2673,7 +2748,7 @@ static void StyleDetails(UIWindow *w) {
               BOOL isName = [v isKindOfClass:[UILabel class]] && ((UILabel *)v).font.pointSize >= 22;
               BOOL isPic = !([v isKindOfClass:[UILabel class]]) && v.bounds.size.width >= 70 && v.bounds.size.width <= 160 && fabs(v.bounds.size.width - v.bounds.size.height) < 14;
               // 2.1.6: photo and name sit higher, with room between the name and the buttons (iOS 26)
-              if (above && (isName || isPic)) { CGAffineTransform t = CGAffineTransformMakeTranslation(0, isName ? -14 : -12); if (!CGAffineTransformEqualToTransform(v.transform, t)) v.transform = t; continue; }
+              if (above && (isName || isPic)) { CGAffineTransform t = CGAffineTransformMakeTranslation(0, isName ? -14 : -26); if (!CGAffineTransformEqualToTransform(v.transform, t)) v.transform = t; continue; }
               if (![row isDescendantOfView:v] && v != hc && CGRectGetMinY(r) > T) continue;
               [st2 addObjectsFromArray:v.subviews]; }
       }
@@ -5207,7 +5282,8 @@ static void M26SheetIsland(UIView *host, NSString *title, NSString *icon, UIColo
     [ok addTarget:self action:@selector(done) forControlEvents:UIControlEventTouchUpInside];
     AddJelly(ok);
     [ok.widthAnchor constraintEqualToConstant:38].active = YES; [ok.heightAnchor constraintEqualToConstant:38].active = YES;
-    self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithCustomView:ok];
+    if (LGPresentNya()) self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"checkmark" withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:17 weight:UIImageSymbolWeightBold]] style:UIBarButtonItemStyleDone target:self action:@selector(done)];
+    else self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithCustomView:ok];
     UITableView *tv = self.tableView;
     tv.rowHeight = 54; tv.sectionHeaderTopPadding = 6;
     tv.separatorInset = UIEdgeInsetsMake(0, 62, 0, 0);
@@ -5257,6 +5333,7 @@ static void M26SheetIsland(UIView *host, NSString *title, NSString *icon, UIColo
 static NSArray *FeatRows(void) {   // key, title, icon, color, footer
     return @[@[@"lock", @"Chat Lock", @"lock.fill", UIColor.systemOrangeColor, @"Face ID before chosen chats open; their preview is hidden on the list."],
              @[@"fx", @"Keyword Effects", @"sparkles", UIColor.systemPinkColor, @"Emoji rain for words like \"love you\" ❤️, \"congrats\" 🎉, \"lol\" 😂, \"fire\" 🔥, \"good night\" 🌙."],
+             @[@"topblur", @"Top Blur", @"square.topthird.inset.filled", UIColor.systemIndigoColor, @"A soft blur behind the buttons at the top of the list and chats. The real iOS 26 Messages doesn't have it."],
              @[@"readtime", @"Live Read Time", @"eye.fill", UIColor.systemGreenColor, @"\"Read 7:53 PM\" becomes \"Read 2m ago\" and keeps counting."],
              @[@"react", @"3D Reactions", @"heart.circle.fill", UIColor.systemRedColor, @"Tapbacks become 3D icons (glossy heart, HA HA, !!, ?) on messages and in the tapback picker."],
              @[@"mood", @"Mood Detection", @"face.smiling.fill", UIColor.systemYellowColor, @"A small mood pill under their name (😊 Happy, 😐 Neutral, 😢 Upset…) from their latest messages, worked out on your phone."],
@@ -5860,7 +5937,9 @@ static void MsgAuthCancel(CFNotificationCenterRef c, void *o, CFNotificationName
     LoadPrefs();
     // 2.1.6: Liquid Glass (nya.lol): Messages26's own glass on the top bars, theirs hidden there (it doubled up and
     // flickered); their scroll-edge blur bands go too; the FaceTime button keeps THEIR glass (see StyleOneNav)
-    gLGNyaHideBars = YES; gLGNyaHideEdges = YES;
+    // 2.1.7: hiding their bar glass piece by piece left their own copy of the button behind (the second,
+    // flickering Edit): with Liquid Glass the top-bar buttons are now theirs alone (see StyleOneNav)
+    gLGNyaHideEdges = YES;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ LGCompatStart(); });
     [[NSNotificationCenter defaultCenter] addObserverForName:UIKeyboardWillChangeFrameNotification object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(NSNotification *n) {
         CGRect f = [n.userInfo[UIKeyboardFrameEndUserInfoKey] CGRectValue];
