@@ -1390,7 +1390,7 @@ static void StyleOneNav(UINavigationBar *nb, NSMutableArray *found, BOOL chat) {
         UIView *s = bs.firstObject; [bs removeObjectAtIndex:0];
         NSString *n = NSStringFromClass([s class]);
         if (!gFaded) gFaded = [NSHashTable weakObjectsHashTable];
-        if (([n containsString:@"BarBackground"] || [n containsString:@"Backdrop"]) && s.alpha > 0) { s.alpha = 0; [gFaded addObject:s]; }
+        if (([n containsString:@"BarBackground"] || [n containsString:@"Backdrop"] || ([n hasPrefix:@"LG"] && s.bounds.size.width >= nb.bounds.size.width * 0.9)) && s.alpha > 0) { s.alpha = 0; [gFaded addObject:s]; }
         else if (s.bounds.size.width >= nb.bounds.size.width * 0.95 && s.bounds.size.height <= 1.5 && !s.hidden) { s.hidden = YES; [gFaded addObject:s]; }   // hairline
     }
     CGFloat W = nb.bounds.size.width;
@@ -1436,10 +1436,20 @@ static void StyleOneNav(UINavigationBar *nb, NSMutableArray *found, BOOL chat) {
                     continue;
                 }
             }
+            // 2.1.6: Liquid Glass (nya.lol) draws the FaceTime button itself (glass and icon): ours stays off it
+            if (right && chat && LGPresentNya()) {
+                [objc_getAssociatedObject(v, &kGlassKey) removeFromSuperview]; objc_setAssociatedObject(v, &kGlassKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                LGKeepTheirs(v);
+                [found addObject:@"R:theirs"];
+                continue;
+            }
             if (left || right) { GlassBehind(v, left ? 10 : 7, right ? 7 : 7, right); [found addObject:[NSString stringWithFormat:@"%@%@", left ? @"L:" : @"R:", cn]]; continue; }
         }
         if (chat && gBigPfp && [v isKindOfClass:[UILabel class]] && ((UILabel *)v).text.length && ((UILabel *)v).font.pointSize < 16 && fabs(CGRectGetMidX(f) - W / 2) < W * 0.25 && f.size.height < 30) {
             UILabel *l = (UILabel *)v;
+            // 2.1.6: bold like iOS 26
+            if (l.font.fontDescriptor.symbolicTraits & UIFontDescriptorTraitBold) {} else if (!l.attributedText.length || [l.attributedText attribute:NSFontAttributeName atIndex:0 effectiveRange:NULL] == nil) l.font = [UIFont systemFontOfSize:l.font.pointSize weight:UIFontWeightBold];
+            else { NSMutableAttributedString *as = [l.attributedText mutableCopy]; [as addAttribute:NSFontAttributeName value:[UIFont systemFontOfSize:l.font.pointSize weight:UIFontWeightBold] range:NSMakeRange(0, as.length)]; l.attributedText = as; }
             UIView *holder = l;
             // the label and its ">" share a small parent: cover both
             if (l.superview && l.superview.bounds.size.width < W * 0.7 && l.superview.bounds.size.height < 44 && l.superview != nb) holder = l.superview;
@@ -2428,6 +2438,55 @@ static UIBarButtonItem *GlassTextItem(NSString *t, id target, SEL a) { return [[
 static void StyleBgTab(UIViewController *vc);
 static void StyleBubblePill(UIViewController *vc);
 static void ChatSearchTitle(UIViewController *vc);
+// 2.1.6: hold and slide across Info / Backgrounds / Photos / Links: the glass follows your finger (iOS 26 liquid hover)
+static BOOL gTabHovering;
+@interface M26TabHover : NSObject
++ (instancetype)shared;
+- (void)hover:(UILongPressGestureRecognizer *)g;
+@end
+@implementation M26TabHover
++ (instancetype)shared { static M26TabHover *t; static dispatch_once_t o; dispatch_once(&o, ^{ t = [M26TabHover new]; }); return t; }
+- (UIButton *)tabIn:(UIView *)tabs at:(CGFloat)x {
+    UIButton *best = nil; CGFloat bd = CGFLOAT_MAX;
+    for (UIView *b in tabs.subviews) if ([b isKindOfClass:[UIButton class]] && !b.hidden) {
+        CGFloat d = fabs(CGRectGetMidX(b.frame) - x);
+        if (d < bd) { bd = d; best = (UIButton *)b; }
+    }
+    return best;
+}
+- (void)hover:(UILongPressGestureRecognizer *)g {
+    UIView *tabs = g.view, *sel = [tabs viewWithTag:99];
+    if (!sel) return;
+    CGPoint p = [g locationInView:tabs];
+    UIButton *b = [self tabIn:tabs at:p.x];
+    CGFloat h = tabs.bounds.size.height;
+    if (g.state == UIGestureRecognizerStateBegan || g.state == UIGestureRecognizerStateChanged) {
+        if (g.state == UIGestureRecognizerStateBegan) {
+            gTabHovering = YES;
+            UIImpactFeedbackGenerator *fb = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleSoft]; [fb impactOccurred];
+        }
+        CGFloat w = b ? b.bounds.size.width : sel.bounds.size.width;
+        CGFloat x = MAX(w / 2, MIN([(UIScrollView *)tabs contentSize].width - w / 2, p.x));
+        static __weak UIButton *last;
+        if (b != last && g.state == UIGestureRecognizerStateChanged) { UISelectionFeedbackGenerator *sf = [UISelectionFeedbackGenerator new]; [sf selectionChanged]; }
+        last = b;
+        [UIView animateWithDuration:0.22 delay:0 usingSpringWithDamping:0.8 initialSpringVelocity:0 options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction animations:^{
+            sel.bounds = CGRectMake(0, 0, w, h);
+            sel.center = CGPointMake(x, h / 2);
+            sel.transform = CGAffineTransformMakeScale(1.14, 1.14);
+        } completion:nil];
+        sel.layer.cornerRadius = h / 2;
+    } else {
+        gTabHovering = NO;
+        [UIView animateWithDuration:0.4 delay:0 usingSpringWithDamping:0.62 initialSpringVelocity:0 options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction animations:^{
+            sel.transform = CGAffineTransformIdentity;
+            if (b) { sel.bounds = CGRectMake(0, 0, b.bounds.size.width, h); sel.center = b.center; }
+        } completion:nil];
+        if (g.state == UIGestureRecognizerStateEnded && b) [b sendActionsForControlEvents:UIControlEventTouchUpInside];
+    }
+}
+@end
+
 static void StyleDetails(UIWindow *w) {
     UIViewController *vc = gTopOn ? DetailsVC(w.rootViewController, 0) : nil;
     if (!vc) { gDetDebug = @"details: -"; gDetTab = @"Info"; gHasKind = nil; gHeadRowSection = gChildRowSection = -1; return; }
@@ -2561,6 +2620,9 @@ static void StyleDetails(UIWindow *w) {
     if (!tabs) {
         tabs = [UIScrollView new]; tabs.tag = DTABS_TAG; ((UIScrollView *)tabs).showsHorizontalScrollIndicator = NO; tabs.clipsToBounds = NO;
         UIVisualEffectView *sel = GlassView(row); sel.tag = 99; [tabs addSubview:sel];
+        UILongPressGestureRecognizer *hv = [[UILongPressGestureRecognizer alloc] initWithTarget:[M26TabHover shared] action:@selector(hover:)];
+        hv.minimumPressDuration = 0.12; hv.allowableMovement = 40;
+        [tabs addGestureRecognizer:hv];
         for (NSString *n in tn) {
             UIButton *b = [UIButton buttonWithType:UIButtonTypeCustom];
             [b setTitle:n forState:UIControlStateNormal];
@@ -2593,8 +2655,9 @@ static void StyleDetails(UIWindow *w) {
         if (!CGRectEqualToRect(b.frame, bf)) b.frame = bf;
         BOOL on = [[(UIButton *)b titleForState:UIControlStateNormal] isEqualToString:gDetTab];
         [(UIButton *)b setTitleColor:on ? Ink(row) : [UIColor colorWithWhite:dark ? 1 : 0 alpha:0.55] forState:UIControlStateNormal];
-        if (on) {
+        if (on && !gTabHovering) {
             UIView *sel = [tabs viewWithTag:99];
+            if (!CGAffineTransformIsIdentity(sel.transform)) continue;
             if (!CGRectEqualToRect(sel.frame, bf)) { [UIView animateWithDuration:0.3 delay:0 usingSpringWithDamping:0.75 initialSpringVelocity:0 options:0 animations:^{ sel.frame = bf; } completion:nil]; sel.layer.cornerRadius = th / 2; RimFit(sel, dark); }
         }
     }
@@ -2609,7 +2672,8 @@ static void StyleDetails(UIWindow *w) {
               BOOL above = CGRectGetMaxY(r) <= T + 2 && v != hc && ![row isDescendantOfView:v];
               BOOL isName = [v isKindOfClass:[UILabel class]] && ((UILabel *)v).font.pointSize >= 22;
               BOOL isPic = !([v isKindOfClass:[UILabel class]]) && v.bounds.size.width >= 70 && v.bounds.size.width <= 160 && fabs(v.bounds.size.width - v.bounds.size.height) < 14;
-              if (above && (isName || isPic)) { CGAffineTransform t = CGAffineTransformIdentity; if (!CGAffineTransformEqualToTransform(v.transform, t)) v.transform = t; continue; }
+              // 2.1.6: photo and name sit higher, with room between the name and the buttons (iOS 26)
+              if (above && (isName || isPic)) { CGAffineTransform t = CGAffineTransformMakeTranslation(0, isName ? -14 : -12); if (!CGAffineTransformEqualToTransform(v.transform, t)) v.transform = t; continue; }
               if (![row isDescendantOfView:v] && v != hc && CGRectGetMinY(r) > T) continue;
               [st2 addObjectsFromArray:v.subviews]; }
       }
@@ -5149,7 +5213,8 @@ static void M26SheetIsland(UIView *host, NSString *title, NSString *icon, UIColo
     tv.separatorInset = UIEdgeInsetsMake(0, 62, 0, 0);
     @try { if ([tv respondsToSelector:NSSelectorFromString(@"_setSectionCornerRadius:")]) ((void (*)(id, SEL, CGFloat))objc_msgSend)(tv, NSSelectorFromString(@"_setSectionCornerRadius:"), 26); } @catch (__unused id e) {}
     // header card: icon, name, what it is
-    UIView *hd = [[UIView alloc] initWithFrame:CGRectMake(0, 0, tv.bounds.size.width, 196)];
+    CGFloat hw = tv.bounds.size.width > 100 ? tv.bounds.size.width : UIScreen.mainScreen.bounds.size.width;
+    UIView *hd = [[UIView alloc] initWithFrame:CGRectMake(0, 0, hw, 196)];
     UIImage *m26 = [UIImage imageWithData:[NSData dataWithBytesNoCopy:(void *)kM26IconPNG length:sizeof(kM26IconPNG) freeWhenDone:NO] scale:3];
     UIImageView *ic = [[UIImageView alloc] initWithImage:m26 ?: IconTile(@"bubble.left.and.bubble.right.fill", [UIColor colorWithRed:0.18 green:0.45 blue:1 alpha:1])];
     ic.frame = CGRectMake(0, 18, 76, 76); ic.layer.cornerRadius = 20; ic.layer.cornerCurve = kCACornerCurveContinuous; ic.clipsToBounds = YES;
@@ -5159,7 +5224,8 @@ static void M26SheetIsland(UIView *host, NSString *title, NSString *icon, UIColo
     UILabel *t = [[UILabel alloc] initWithFrame:CGRectMake(0, 104, hd.bounds.size.width, 32)];
     t.text = @"Messages26"; t.font = [UIFont systemFontOfSize:26 weight:UIFontWeightBold]; t.textAlignment = NSTextAlignmentCenter;
     t.autoresizingMask = UIViewAutoresizingFlexibleWidth; [hd addSubview:t];
-    UILabel *sub = [[UILabel alloc] initWithFrame:CGRectMake(30, 138, hd.bounds.size.width - 60, 40)];
+    UILabel *sub = [[UILabel alloc] initWithFrame:CGRectMake(30, 138, hw - 60, 44)];
+    sub.adjustsFontSizeToFitWidth = YES; sub.minimumScaleFactor = 0.7;
     sub.text = @"Extra features for Messages. Everything here is off until you turn it on.";
     sub.font = [UIFont systemFontOfSize:14]; sub.textColor = UIColor.secondaryLabelColor; sub.numberOfLines = 2; sub.textAlignment = NSTextAlignmentCenter;
     sub.autoresizingMask = UIViewAutoresizingFlexibleWidth; [hd addSubview:sub];
@@ -5792,6 +5858,10 @@ static void MsgAuthCancel(CFNotificationCenterRef c, void *o, CFNotificationName
     CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), NULL, MsgAuthFail, CFSTR("com.nano.messages26/auth.fail"), NULL, CFNotificationSuspensionBehaviorDeliverImmediately);
     CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), NULL, MsgAuthCancel, CFSTR("com.nano.messages26/auth.cancel"), NULL, CFNotificationSuspensionBehaviorDeliverImmediately);
     LoadPrefs();
+    // 2.1.6: Liquid Glass (nya.lol): Messages26's own glass on the top bars, theirs hidden there (it doubled up and
+    // flickered); their scroll-edge blur bands go too; the FaceTime button keeps THEIR glass (see StyleOneNav)
+    gLGNyaHideBars = YES; gLGNyaHideEdges = YES;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ LGCompatStart(); });
     [[NSNotificationCenter defaultCenter] addObserverForName:UIKeyboardWillChangeFrameNotification object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(NSNotification *n) {
         CGRect f = [n.userInfo[UIKeyboardFrameEndUserInfoKey] CGRectValue];
         CGFloat H = UIScreen.mainScreen.bounds.size.height;
