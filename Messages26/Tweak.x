@@ -906,9 +906,11 @@ static void StyleShareBanner(UIView *lab) {
     UILabel *t1, *t2; UIImageView *iv; UIButton *sb, *xb;
     if (!ov) {
         ov = [UIView new]; ov.tag = SHAREOV_TAG;
-        UIVisualEffectView *g = GlassView(ov); g.tag = 1; g.userInteractionEnabled = NO; g.accessibilityIdentifier = @"ng.skip"; g.clipsToBounds = YES;
-        UIView *lg = NGOn() ? NGMake(CGRectZero) : nil;
-        if (lg) { lg.tag = 7; [g.contentView addSubview:lg]; g.effect = nil; }
+        UIView *lg = NGOn() ? NGMake(CGRectMake(0, 0, 300, 84)) : nil;
+        UIView *g;
+        if (lg) { g = [UIView new]; g.backgroundColor = UIColor.clearColor; lg.tag = 7; [g addSubview:lg]; }   // 2.2.20: the liquid glass tweak's glass, as is
+        else g = GlassView(ov);
+        g.tag = 1; g.userInteractionEnabled = NO; g.accessibilityIdentifier = @"ng.skip"; g.clipsToBounds = YES;
         [ov addSubview:g];
         iv = [UIImageView new]; iv.tag = 2; iv.contentMode = UIViewContentModeScaleAspectFill; iv.clipsToBounds = YES; [ov addSubview:iv];
         t1 = [UILabel new]; t1.tag = 3; t1.font = [UIFont systemFontOfSize:17 weight:UIFontWeightSemibold]; t1.numberOfLines = 2; [ov addSubview:t1];
@@ -928,13 +930,53 @@ static void StyleShareBanner(UIView *lab) {
         ov.alpha = 0; [UIView animateWithDuration:0.25 animations:^{ ov.alpha = 1; }];
     }
     if (w.subviews.lastObject != ov) [w bringSubviewToFront:ov];
-    UIVisualEffectView *g = (UIVisualEffectView *)[ov viewWithTag:1];
+    UIView *g = [ov viewWithTag:1];
     iv = (UIImageView *)[ov viewWithTag:2]; t1 = (UILabel *)[ov viewWithTag:3]; t2 = (UILabel *)[ov viewWithTag:4]; sb = (UIButton *)[ov viewWithTag:5]; xb = (UIButton *)[ov viewWithTag:6];
     NSString *title = labs.count ? ((UILabel *)labs[0]).text : @"Share your name and photo?";
     NSString *sub = labs.count > 1 ? ((UILabel *)labs[1]).text : @"";
     if (![t1.text isEqualToString:title]) t1.text = title;
     if (![t2.text isEqualToString:sub]) t2.text = sub;
-    if (pic.image && iv.image != pic.image) iv.image = pic.image;
+    // 2.2.20: the photo and the name under the question aren't a plain image / label: drawn from Messages' own views
+    {
+        UILabel *tl = labs.count ? labs[0] : nil;
+        UIView *pv = nil;
+        {   // the biggest square-ish thing on the left (the whole photo view, not its gray placeholder)
+            NSMutableArray *pq = [NSMutableArray arrayWithObject:root]; int pn = 0; CGFloat best = 0;
+            while (pq.count && pn++ < 300) { UIView *v = pq.firstObject; [pq removeObjectAtIndex:0];
+                CGRect r = [v convertRect:v.bounds toView:root];
+                if (v != root && r.size.width >= 28 && r.size.width <= 80 && fabs(r.size.width - r.size.height) < 6 && CGRectGetMidX(r) < root.bounds.size.width * 0.3 && r.size.width > best && !v.hidden && v.alpha > 0.05) { best = r.size.width; pv = v; }
+                [pq addObjectsFromArray:v.subviews]; }
+            if (!pv) pv = pic;
+        }
+        NSValue *key = [NSValue valueWithCGSize:root.bounds.size];
+        if (pv && (!iv.image || ![objc_getAssociatedObject(ov, "m26picKey") isEqual:key])) {
+            UIGraphicsImageRenderer *ren = [[UIGraphicsImageRenderer alloc] initWithSize:pv.bounds.size];
+            UIImage *im = [ren imageWithActions:^(UIGraphicsImageRendererContext *c) { [pv.layer renderInContext:c.CGContext]; }];
+            if (im) { iv.image = im; objc_setAssociatedObject(ov, "m26picKey", key, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
+        }
+        if (!sub.length && tl && share) {
+            UIImageView *subIV = (UIImageView *)[ov viewWithTag:8];
+            if (!subIV) { subIV = [UIImageView new]; subIV.tag = 8; subIV.contentMode = UIViewContentModeTopLeft; [ov addSubview:subIV]; }
+            CGRect tr = [tl convertRect:tl.bounds toView:root], sr = [share convertRect:share.bounds toView:root];
+            CGRect area = CGRectMake(CGRectGetMinX(tr), CGRectGetMaxY(tr) - 2, CGRectGetMinX(sr) - CGRectGetMinX(tr) - 4, root.bounds.size.height - CGRectGetMaxY(tr) + 2);
+            if (area.size.width > 10 && area.size.height > 6 && (!subIV.image || ![objc_getAssociatedObject(ov, "m26subKey") isEqual:key])) {
+                NSMutableArray *leaves = [NSMutableArray array];
+                NSMutableArray *lq = [NSMutableArray arrayWithObject:root]; int ln = 0;
+                while (lq.count && ln++ < 300) { UIView *v = lq.firstObject; [lq removeObjectAtIndex:0];
+                    if (v == tl || v == pv || [v isKindOfClass:[UIButton class]] || (v != root && (v.hidden || v.alpha < 0.05))) continue;
+                    if (!v.subviews.count && v != root) { CGRect r = [v convertRect:v.bounds toView:root]; if (CGRectIntersectsRect(r, area) && CGRectGetMinY(r) >= CGRectGetMaxY(tr) - 4 && r.size.width < root.bounds.size.width * 0.8) [leaves addObject:v]; }
+                    [lq addObjectsFromArray:v.subviews]; }
+                if (leaves.count) {
+                    UIGraphicsImageRenderer *ren = [[UIGraphicsImageRenderer alloc] initWithSize:area.size];
+                    UIImage *im = [ren imageWithActions:^(UIGraphicsImageRendererContext *c) {
+                        for (UIView *v in leaves) { CGRect r = [v convertRect:v.bounds toView:root]; CGContextSaveGState(c.CGContext); CGContextTranslateCTM(c.CGContext, r.origin.x - area.origin.x, r.origin.y - area.origin.y); [v.layer renderInContext:c.CGContext]; CGContextRestoreGState(c.CGContext); }
+                    }];
+                    subIV.image = im; objc_setAssociatedObject(ov, "m26subKey", key, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                    objc_setAssociatedObject(ov, "m26subH", @(area.size.height), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                }
+            }
+        }
+    }
     NSString *st = [share titleForState:UIControlStateNormal] ?: share.titleLabel.text ?: share.configuration.title ?: @"Share";
     if (![[sb titleForState:UIControlStateNormal] isEqualToString:st]) [sb setTitle:st forState:UIControlStateNormal];
     t1.textColor = Ink(w); t2.textColor = [UIColor colorWithWhite:dark ? 1 : 0 alpha:0.5];
@@ -943,20 +985,25 @@ static void StyleShareBanner(UIView *lab) {
     // under the name capsule
     UIView *np = nil;
     for (UIWindow *ww in w.windowScene.windows) { UIView *x = [ww viewWithTag:GLASS_TAG + 21]; if (x.window && !x.hidden) { np = x; break; } }
-    CGFloat y = np ? CGRectGetMaxY([np convertRect:np.bounds toView:w]) + 30 : CGRectGetMaxY([root convertRect:root.bounds toView:w]) + 40;
+    CGFloat y = np ? CGRectGetMaxY([np convertRect:np.bounds toView:w]) + 16 : CGRectGetMaxY([root convertRect:root.bounds toView:w]) + 40;
     CGRect of = CGRectIntegral(CGRectMake(side, y, W - side * 2, H));
-    if (!CGRectEqualToRect(ov.frame, of) && CGAffineTransformIsIdentity(ov.transform)) {
+    UIImageView *subChk = (UIImageView *)[ov viewWithTag:8];
+    if ((!CGRectEqualToRect(ov.frame, of) || (subChk.image && subChk.frame.size.height < 1)) && CGAffineTransformIsIdentity(ov.transform)) {
         ov.frame = of;
-        g.frame = ov.bounds; g.layer.cornerRadius = H / 2; g.layer.cornerCurve = kCACornerCurveContinuous; RimFit(g, dark);
-        UIView *lg = [g.contentView viewWithTag:7]; if (lg) NGFit(lg, g.bounds, H / 2);
+        g.frame = ov.bounds; g.layer.cornerRadius = H / 2; g.layer.cornerCurve = kCACornerCurveContinuous;
+        UIView *lg = [g viewWithTag:7];
+        if (lg) { NGFit(lg, g.bounds, H / 2); NGStyle(lg, gNGFrost, !dark); } else RimFit(g, dark);
         CGFloat ps = 52; iv.frame = CGRectMake(14, (H - ps) / 2, ps, ps); iv.layer.cornerRadius = ps / 2;
         CGFloat xs = 42; xb.frame = CGRectMake(of.size.width - 14 - xs, (H - xs) / 2, xs, xs); xb.layer.cornerRadius = xs / 2;
         CGFloat sw = MAX(84, ceil([sb.titleLabel sizeThatFits:CGSizeMake(200, 40)].width) + 36), sh = 44;
         sb.frame = CGRectMake(CGRectGetMinX(xb.frame) - 10 - sw, (H - sh) / 2, sw, sh); sb.layer.cornerRadius = sh / 2;
         CGFloat tx = CGRectGetMaxX(iv.frame) + 12, tw = CGRectGetMinX(sb.frame) - 10 - tx;
-        CGSize s1 = [t1 sizeThatFits:CGSizeMake(tw, 60)]; CGFloat h2 = sub.length ? 20 : 0;
+        CGSize s1 = [t1 sizeThatFits:CGSizeMake(tw, 60)];
+        UIImageView *subIV = (UIImageView *)[ov viewWithTag:8];
+        CGFloat h2 = sub.length ? 20 : (subIV.image ? MIN(26, subIV.image.size.height) : 0);
         CGFloat ty = (H - s1.height - h2) / 2;
         t1.frame = CGRectMake(tx, ty, tw, s1.height); t2.frame = CGRectMake(tx, ty + s1.height, tw, h2);
+        if (subIV) { subIV.frame = CGRectMake(tx, ty + s1.height, tw, h2); subIV.clipsToBounds = YES; }
     }
 }
 // 2.2.18: the banner is drawn lower than where Messages put it, so taps there wouldn't reach it: the window
