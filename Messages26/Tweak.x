@@ -840,6 +840,12 @@ static void KBVLayout(UIView *self, SEL _cmd) { origKBVLayout(self, _cmd); HideA
 static void (*origKBVMove)(UIView *, SEL);
 static void KBVMove(UIView *self, SEL _cmd) { origKBVMove(self, _cmd); HideAccBackdrop(self); }
 
+// 2.2.15: the banner's label, caught when its text is set (it's somewhere the search didn't reach)
+static __weak UILabel *gShareLab;
+static void (*origLabSetText)(UILabel *, SEL, NSString *);
+static void LabSetText(UILabel *self, SEL _cmd, NSString *t) { origLabSetText(self, _cmd, t); if (t.length > 14 && [t hasPrefix:@"Share your name"]) gShareLab = self; }
+static void (*origLabSetAttr)(UILabel *, SEL, NSAttributedString *);
+static void LabSetAttr(UILabel *self, SEL _cmd, NSAttributedString *t) { origLabSetAttr(self, _cmd, t); if (t.length > 14 && [t.string hasPrefix:@"Share your name"]) gShareLab = self; }
 // 2.2.13: "Share your name and photo?" banner: a round glass pill (iOS 26), blue Share, gray x
 #define SHAREPILL_TAG (GLASS_TAG + 22)
 static void StyleShareBanner(UILabel *lab) {
@@ -1264,7 +1270,9 @@ static void StyleEntry(UIView *entry) {
               [q addObjectsFromArray:v.subviews]; }
       }
       // 2.2.13: the share-your-name banner at the top
-      for (UIWindow *win in wins) {
+      [band insertObject:[NSString stringWithFormat:@"share:%@", gShareLab ? (gShareLab.window ? [NSString stringWithFormat:@"%@ in %@", NSStringFromClass(gShareLab.superview.class), NSStringFromClass(gShareLab.superview.superview.class)] : @"nowin") : @"-"] atIndex:0];
+      if (gShareLab.window) { @try { StyleShareBanner(gShareLab); } @catch (__unused id e) {} }
+      else for (UIWindow *win in wins) {
           if (win.hidden) continue;
           NSMutableArray *sq = [NSMutableArray arrayWithObject:win]; int sn = 0; BOOL found = NO;
           while (sq.count && sn++ < 6000 && !found) { UIView *v = sq.firstObject; [sq removeObjectAtIndex:0];
@@ -1354,7 +1362,9 @@ static void StyleEntry(UIView *entry) {
     plus.tintColor = Ink(entry);
     // 2.2.12: Messages put the bar away below the screen (tapping a message): the + goes with it
     BOOL barAway = CGRectGetMinY([entry convertRect:entry.bounds toView:nil]) >= entry.window.bounds.size.height - 2;
-    plus.hidden = (!gMenuOn && !gPhotoBtn) || barAway;
+    // 2.2.15: not while it's away after all: Messages shows a live copy of the bar meanwhile, and the + has to be in it
+    (void)barAway;
+    plus.hidden = !gMenuOn && !gPhotoBtn;
     if (!CGRectEqualToRect(plus.frame, plusF) && CGAffineTransformIsIdentity(plus.transform)) plus.frame = plusF;
     UIView *g = [plus viewWithTag:GLASS_TAG];
     g.frame = plus.bounds; g.layer.cornerRadius = D / 2;
@@ -6398,6 +6408,8 @@ static void MsgAuthCancel(CFNotificationCenterRef c, void *o, CFNotificationName
           if (KBV) { MSHookMessageEx(KBV, @selector(layoutSubviews), (IMP)KBVLayout, (IMP *)&origKBVLayout);
                      MSHookMessageEx(KBV, @selector(didMoveToWindow), (IMP)KBVMove, (IMP *)&origKBVMove);
                      MSHookMessageEx(KBV, @selector(setHidden:), (IMP)KBVSetHidden, (IMP *)&origKBVSetHidden); } }
+        MSHookMessageEx([UILabel class], @selector(setText:), (IMP)LabSetText, (IMP *)&origLabSetText);
+        MSHookMessageEx([UILabel class], @selector(setAttributedText:), (IMP)LabSetAttr, (IMP *)&origLabSetAttr);
         { Class HV = NSClassFromString(@"UIInputSetHostView");
           if (HV) MSHookMessageEx(HV, @selector(pointInside:withEvent:), (IMP)HostInside, (IMP *)&origHostInside); }
         { Class HI = NSClassFromString(@"UIInputWindowControllerHostingItem");
