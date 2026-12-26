@@ -995,7 +995,9 @@ static void StyleShareBanner(UIView *lab) {
     // the chat had just opened), and kept up to date on its own while it's showing
     CGFloat y = np ? CGRectGetMaxY([np convertRect:np.bounds toView:w]) + 8 : CGRectGetMinY([root convertRect:root.bounds toView:w]) + 36;
     if (!np && ov.alpha > 0 && ![objc_getAssociatedObject(ov, "m26shown") boolValue]) ov.alpha = 0;
-    if (np && ov.alpha < 1 && ![objc_getAssociatedObject(ov, "m26shown") boolValue]) { objc_setAssociatedObject(ov, "m26shown", @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC); [UIView animateWithDuration:0.25 animations:^{ ov.alpha = 1; }]; }
+    if (!objc_getAssociatedObject(ov, "m26born")) objc_setAssociatedObject(ov, "m26born", @(CACurrentMediaTime()), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    BOOL waited = CACurrentMediaTime() - [objc_getAssociatedObject(ov, "m26born") doubleValue] > 1.5;   // no name capsule at all: shown anyway
+    if ((np || waited) && ov.alpha < 1 && ![objc_getAssociatedObject(ov, "m26shown") boolValue]) { objc_setAssociatedObject(ov, "m26shown", @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC); [UIView animateWithDuration:0.25 animations:^{ ov.alpha = 1; }]; }
     static BOOL looping;
     if (!looping) {
         looping = YES;
