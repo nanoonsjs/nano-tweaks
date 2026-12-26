@@ -1120,7 +1120,27 @@ static void StyleEntry(UIView *entry) {
       for (UIView *p = entry; p && chain.count < 6; p = p.superview) { CGRect pr = [p convertRect:p.bounds toView:nil]; NSString *pn = NSStringFromClass(p.class); [chain addObject:[NSString stringWithFormat:@"%@ %.0fx%.0f@%.0f", [pn substringToIndex:MIN((NSUInteger)20, pn.length)], pr.size.width, pr.size.height, CGRectGetMinY(pr)]]; }
       NSMutableArray *wn = [NSMutableArray array];
       for (UIWindow *win in wins) { NSString *n2 = NSStringFromClass(win.class); [wn addObject:[NSString stringWithFormat:@"%@%@%@", [n2 substringToIndex:MIN((NSUInteger)18, n2.length)], win.hidden ? @"(h)" : @"", win == entry.window ? @"*" : @""]]; }
-      gBandDebug = [NSString stringWithFormat:@"%@\n top=%.0f bar: %@\n wins: %@", band.count ? [band componentsJoinedByString:@", "] : @"-", top, [chain componentsJoinedByString:@" < "], [wn componentsJoinedByString:@", "]]; }
+      // 2.2.8: the gray strip is the keyboard's placeholder backdrop: the keyboard's own window keeps a bar-sized
+      // host (with the keyboard's gray background) behind the message bar while the keyboard is down. LiquidAss
+      // clears it, which is why it never showed with LiquidAss. Hidden while it's only bar-sized; back as soon as
+      // it grows into the real keyboard.
+      NSMutableArray *rk = [NSMutableArray array];
+      static NSHashTable *rkHidden; if (!rkHidden) rkHidden = [NSHashTable weakObjectsHashTable];
+      for (UIWindow *win in wins) {
+          if (win.hidden || ![NSStringFromClass(win.class) containsString:@"RemoteKeyboard"]) continue;
+          NSMutableArray *hq = [NSMutableArray arrayWithObject:win]; int hn = 0;
+          while (hq.count && hn++ < 200) { UIView *x = hq.firstObject; [hq removeObjectAtIndex:0];
+              NSString *xn = NSStringFromClass(x.class);
+              if ([xn isEqualToString:@"UIInputSetHostView"] || [xn containsString:@"RemoteKeyboardPlaceholder"]) {
+                  BOOL barOnly = x.bounds.size.height <= entry.bounds.size.height + 12;
+                  if (barOnly) { if (!x.layer.hidden) { x.layer.hidden = YES; [rkHidden addObject:x]; } }
+                  else if ([rkHidden containsObject:x]) { x.layer.hidden = NO; [rkHidden removeObject:x]; }
+                  [rk addObject:[NSString stringWithFormat:@"%@ %.0f%@", [xn substringToIndex:MIN((NSUInteger)18, xn.length)], x.bounds.size.height, x.layer.hidden ? @" H" : @""]];
+                  if (barOnly) continue;
+              }
+              [hq addObjectsFromArray:x.subviews]; }
+      }
+      gBandDebug = [NSString stringWithFormat:@"%@\n top=%.0f bar: %@\n wins: %@\n rk: %@", band.count ? [band componentsJoinedByString:@", "] : @"-", top, [chain componentsJoinedByString:@" < "], [wn componentsJoinedByString:@", "], rk.count ? [rk componentsJoinedByString:@", "] : @"-"]; }
     if (entry.backgroundColor && CGColorGetAlpha(entry.backgroundColor.CGColor) > 0) entry.backgroundColor = UIColor.clearColor;
     for (UIView *p = entry.superview; p && ![p isKindOfClass:[UIWindow class]]; p = p.superview) {
         if (p.clipsToBounds && gRowOut) p.clipsToBounds = NO;
