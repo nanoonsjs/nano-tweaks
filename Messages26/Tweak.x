@@ -812,6 +812,9 @@ static void RimFit(UIView *v, BOOL dark) {
     NGApply(v);   // 1.4: with LiquidAss, the same liquid glass as MusicPill
 }
 static void StyleEntry(UIView *entry) {
+    // 2.2.4: Messages also lays out a spare message bar that's in no window (full screen size): styling that one
+    // threw the real one's numbers off (the text box was pushed 1000+ points down, off the screen)
+    if (!entry.window) return;
     UIView *field = FieldOf(entry);
     if (!field) { gDebug = [NSString stringWithFormat:@"entry=%@ no field", NSStringFromClass([entry class])]; return; }
     gEntry = entry; gField = field;
@@ -860,7 +863,7 @@ static void StyleEntry(UIView *entry) {
         BOOL kbUp = CGRectGetMaxY(ef) < ew.bounds.size.height - 120;   // the bar rides on the keyboard
         CGFloat wantBottom = kbUp ? entry.bounds.size.height - (strip ? 10 : 4) : entry.bounds.size.height - 43;
         CGFloat t0 = field.transform.ty, t1 = t0 + (wantBottom - CGRectGetMaxY(ffNow));
-        if (fabs(t1) > 2000) t1 = 0;   // Messages can leave the box far off after a chat reopens: always pull it back
+        if (fabs(t1) > 300) t1 = 0;   // 2.2.4: never more than a bar's height or so (it ran away to 1059)   // Messages can leave the box far off after a chat reopens: always pull it back
         shift = t1;
         gKbTop = kbUp ? CGRectGetMaxY(ef) : 0;
         if (fabs(t1 - t0) > 0.5) field.transform = CGAffineTransformMakeTranslation(0, t1);
@@ -1049,10 +1052,17 @@ static void StyleEntry(UIView *entry) {
                           if (band.count < 14) [band addObject:[NSString stringWithFormat:@"L:%@ %.0fx%.0f@%.0f", [ln substringToIndex:MIN((NSUInteger)22, ln.length)], lr.size.width, lr.size.height, CGRectGetMinY(lr)]];
                           if (lr.size.width >= SW * 0.9 && CGRectGetMaxY(lr) >= SH - 2 && lr.size.height > 20) ly.hidden = YES;
                       }
-                  } else if ([v isKindOfClass:[UIVisualEffectView class]] || [cn hasPrefix:@"LG"] || [cn containsString:@"Background"] || [cn containsString:@"Backdrop"] || [cn containsString:@"Blur"] || [cn containsString:@"EdgeEffect"]
+                  } else if ([v isKindOfClass:[UIVisualEffectView class]] || [cn containsString:@"VisualEffect"] || [cn hasPrefix:@"LG"] || [cn containsString:@"Background"] || [cn containsString:@"Backdrop"] || [cn containsString:@"Blur"] || [cn containsString:@"EdgeEffect"]
                              || (v.backgroundColor && CGColorGetAlpha(v.backgroundColor.CGColor) > 0.02) || v.layer.contents) {
                       if (!v.layer.hidden) { v.layer.hidden = YES; [bandHidden addObject:v]; }
                       continue;
+                  } else {
+                      // 2.2.4: a plain view down there: only its own drawn layers go (its children stay)
+                      for (CALayer *ly in [v.layer.sublayers copy]) {
+                          if ([ly.delegate isKindOfClass:[UIView class]] || ly.hidden) continue;
+                          CGRect lr = [v.layer convertRect:ly.frame toLayer:win.layer];
+                          if (lr.size.width >= SW * 0.9 && lr.size.height > 20) ly.hidden = YES;
+                      }
                   }
               }
               if (!holds && CGRectGetMaxY(r) < top) continue;   // nothing down there
