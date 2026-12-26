@@ -1893,6 +1893,21 @@ static void StyleOneNav(UINavigationBar *nb, NSMutableArray *found, BOOL chat) {
                 } else {
                     [objc_getAssociatedObject(v, &kGlassKey) removeFromSuperview]; objc_setAssociatedObject(v, &kGlassKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                     [found addObject:left ? @"L:theirs" : @"R:theirs"];
+                    // 2.2.16: Liquid Glass sometimes drops its glass off the back / FaceTime button: checked again a
+                    // moment later, and if it's still gone the button gets ours
+                    if (![objc_getAssociatedObject(v, "m26recheck") boolValue]) {
+                        objc_setAssociatedObject(v, "m26recheck", @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                        __weak UIView *wv = v; __weak UINavigationBar *wnb = nb; BOOL wl = left, wr = right, wft = ft;
+                        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.7 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                            UIView *bv = wv; UINavigationBar *bnb = wnb;
+                            if (bv) objc_setAssociatedObject(bv, "m26recheck", nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                            if (!bv.window || !bnb.window || [objc_getAssociatedObject(bv, "m26owner") intValue] != 2) return;
+                            if (TheirsGlassNear(bv, bnb)) { [bnb setNeedsLayout]; return; }   // keep watching
+                            objc_setAssociatedObject(bv, "m26owner", @1, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                            GlassBehind(bv, wl ? 10 : 7, 7, wr);
+                            if (wft) FaceTimeMenuFade((UIControl *)bv);
+                        });
+                    }
                 }
                 continue;
             }
