@@ -815,7 +815,10 @@ static void RimFit(UIView *v, BOOL dark) {
 // (UIKBVisualEffectView in the bar's UIInputSetHostView). Hidden every time it lays out, so it can't come back.
 // Only the short one behind Messages' bar: the keyboard's own background is never touched.
 static void HideAccBackdrop(UIView *v) {
-    if (!gBarOn || !gEntry || v.bounds.size.height > 200) return;
+    // 2.2.6: with the keyboard up the bar's blur is taller (it spans the bar's whole host): any size in the bar's own
+    // window (the keyboard itself is drawn in a different window, so its background is never touched)
+    BOOL barWindow = [NSStringFromClass(v.window.class) isEqualToString:@"UITextEffectsWindow"];
+    if (!gBarOn || !gEntry || (v.bounds.size.height > 200 && !barWindow)) return;
     UIView *host = nil;
     for (UIView *p = v.superview; p; p = p.superview) if ([NSStringFromClass(p.class) isEqualToString:@"UIInputSetHostView"]) { host = p; break; }
     if (!host || ![gEntry isDescendantOfView:host]) return;
@@ -877,7 +880,11 @@ static void StyleEntry(UIView *entry) {
         CGRect ef = [entry convertRect:entry.bounds toView:nil];
         BOOL kbUp = CGRectGetMaxY(ef) < ew.bounds.size.height - 120;   // the bar rides on the keyboard
         CGFloat wantBottom = kbUp ? entry.bounds.size.height - (strip ? 10 : 4) : entry.bounds.size.height - 43;
-        CGFloat t0 = field.transform.ty, t1 = t0 + (wantBottom - CGRectGetMaxY(ffNow));
+        // 2.2.6: worked out from where the box sits WITHOUT our move (its center ignores transforms), not added onto
+        // the last move: during the keyboard animation the old way kept adding up (355, 674...) and the box vanished
+        CGFloat t0 = field.transform.ty;
+        CGFloat baseMaxY = field.superview ? [field.superview convertPoint:CGPointMake(field.center.x, field.center.y + field.bounds.size.height / 2) toView:entry].y : CGRectGetMaxY(ffNow) - t0;
+        CGFloat t1 = wantBottom - baseMaxY;
         // 2.2.5: Liquid Glass lifts the message row ~270 points: the correction has to be allowed to bring it all the
         // way back down (2.2.4's 300 limit left it floating mid-screen). Runaway values (1000+) still reset.
         if (fabs(t1) > 700) t1 = 0;   // Messages can leave the box far off after a chat reopens: always pull it back
