@@ -908,10 +908,24 @@ static void StyleEntry(UIView *entry) {
                     if (x != kw && xr.size.width >= kw.bounds.size.width * 0.9 && xr.size.height > 100 && xr.size.height < kw.bounds.size.height * 0.7) { kbTop = MIN(kbTop, CGRectGetMinY(xr)); continue; }
                     [kq addObjectsFromArray:x.subviews]; }
             }
+            // 2.2.11: the keyboard window's own host is the keyboard (word suggestions included); it keeps a
+            // placeholder the size of the message bar at its top, which isn't keyboard
+            for (UIWindow *kw in kws) {
+                if (kw.hidden || ![NSStringFromClass(kw.class) containsString:@"RemoteKeyboard"]) continue;
+                NSMutableArray *kq = [NSMutableArray arrayWithObject:kw]; int kn = 0;
+                while (kq.count && kn++ < 200) { UIView *x = kq.firstObject; [kq removeObjectAtIndex:0];
+                    if ([NSStringFromClass(x.class) isEqualToString:@"UIInputSetHostView"] && x.bounds.size.height > entry.bounds.size.height + 60) {
+                        CGRect xr = [x convertRect:x.bounds toView:nil]; CGFloat t = CGRectGetMinY(xr);
+                        for (UIView *c in x.subviews) if ([NSStringFromClass(c.class) containsString:@"RemoteKeyboardPlaceholder"]) { CGRect cr = [c convertRect:c.bounds toView:nil]; if (CGRectGetMinY(cr) <= t + 2) t = MAX(t, CGRectGetMaxY(cr)); }
+                        if (t > ew.bounds.size.height * 0.3) kbTop = t;
+                        continue; }
+                    [kq addObjectsFromArray:x.subviews]; }
+            }
             if (kbTop < CGFLOAT_MAX) {
                 CGFloat inEntry = [ew convertPoint:CGPointMake(0, kbTop) toView:entry].y;
+                // the box's glass reaches 6 below the text: it stays a clear 8 above the keyboard
                 // never above the bar's own top edge (taps there wouldn't reach the box / send button)
-                if (inEntry < wantBottom + 4) wantBottom = MAX(field.bounds.size.height + 2, inEntry - 6);
+                if (inEntry - 14 < wantBottom) wantBottom = MAX(field.bounds.size.height + 2, inEntry - 14);
             }
         }
         // 2.2.6: worked out from where the box sits WITHOUT our move (its center ignores transforms), not added onto
@@ -921,7 +935,9 @@ static void StyleEntry(UIView *entry) {
         CGFloat t1 = wantBottom - baseMaxY;
         // 2.2.5: Liquid Glass lifts the message row ~270 points: the correction has to be allowed to bring it all the
         // way back down (2.2.4's 300 limit left it floating mid-screen). Runaway values (1000+) still reset.
-        if (fabs(t1) > 700) t1 = 0;   // Messages can leave the box far off after a chat reopens: always pull it back
+        // 2.2.11: a real move can be up to a screen (Liquid Glass sometimes parks the row near the top: 700 wasn't
+        // enough and the box was left up there)
+        if (fabs(t1) > ew.bounds.size.height) t1 = fabs(t0) < ew.bounds.size.height ? t0 : 0;   // Messages can leave the box far off after a chat reopens: always pull it back
         shift = t1;
         gKbTop = kbUp ? CGRectGetMaxY(ef) : 0;
         if (fabs(t1 - t0) > 0.5) field.transform = CGAffineTransformMakeTranslation(0, t1);
@@ -1190,6 +1206,8 @@ static void StyleEntry(UIView *entry) {
     pill.layer.borderWidth = 0; pill.layer.borderColor = UIColor.clearColor.CGColor;
     pill.backgroundColor = dark ? [UIColor colorWithRed:0.115 green:0.115 blue:0.12 alpha:0.97] : [UIColor colorWithWhite:0.97 alpha:0.97];
     pill.layer.shadowColor = UIColor.blackColor.CGColor; pill.layer.shadowOpacity = dark ? 0.35 : 0.12; pill.layer.shadowRadius = 14; pill.layer.shadowOffset = CGSizeMake(0, 6);
+    // 2.2.11: with a liquid glass tweak the box and the + are its glass (the flat gray drew over it)
+    if (NGOn()) { pill.backgroundColor = UIColor.clearColor; pill.layer.shadowOpacity = 0; NGApply(pill); }
     UIButton *plus = (UIButton *)[entry viewWithTag:PLUS_TAG];
     if (!plus) {
         plus = [UIButton buttonWithType:UIButtonTypeCustom];
@@ -1212,6 +1230,7 @@ static void StyleEntry(UIView *entry) {
     g.frame = plus.bounds; g.layer.cornerRadius = D / 2;
     g.backgroundColor = pill.backgroundColor; g.layer.borderWidth = 0;
     g.layer.shadowColor = UIColor.blackColor.CGColor; g.layer.shadowOpacity = pill.layer.shadowOpacity; g.layer.shadowRadius = 14; g.layer.shadowOffset = CGSizeMake(0, 6);
+    if (NGOn()) NGApply(g);
     if (!CGSizeEqualToSize([objc_getAssociatedObject(g, "m26rim") CGSizeValue], g.bounds.size)) { objc_setAssociatedObject(g, "m26rim", [NSValue valueWithCGSize:g.bounds.size], OBJC_ASSOCIATION_RETAIN_NONATOMIC); RimFit(g, dark); }
     [plus bringSubviewToFront:plus.imageView];
     if (entry.subviews.lastObject != plus) [entry bringSubviewToFront:plus];
@@ -1871,7 +1890,20 @@ static void NameOverlay(UINavigationBar *nb, BOOL show) {
         [nb addSubview:gv];
         pill = gv;
     }
-    if (nb.subviews.lastObject != pill) [nb bringSubviewToFront:pill];
+    // 2.2.11: the photo sits on top of the capsule (iOS 26): the capsule goes just under whatever holds the photo,
+    // and Messages' own name label (which would now show through) is hidden
+    UIView *avTop = nil;
+    if (gAvatarV.window && [gAvatarV isDescendantOfView:nb]) for (UIView *p = gAvatarV; p && p != nb; p = p.superview) avTop = p;
+    if (avTop && avTop.superview == nb) {
+        NSUInteger ia = [nb.subviews indexOfObject:avTop], ip = [nb.subviews indexOfObject:pill];
+        if (ip == NSNotFound || ip != ia - 1) [nb insertSubview:pill belowSubview:avTop];
+        static NSHashTable *hidLabs; if (!hidLabs) hidLabs = [NSHashTable weakObjectsHashTable];
+        NSMutableArray *lq = [NSMutableArray arrayWithObject:nb]; int lg = 0;
+        while (lq.count && lg++ < 600) { UIView *v = lq.lastObject; [lq removeLastObject];
+            if (v.tag == NAMEPILL_TAG) continue;
+            if ([v isKindOfClass:[UILabel class]] && [((UILabel *)v).text isEqualToString:lab.text] && v.layer.opacity != 0) { v.layer.opacity = 0; [hidLabs addObject:v]; }
+            [lq addObjectsFromArray:v.subviews]; }
+    } else if (nb.subviews.lastObject != pill) [nb bringSubviewToFront:pill];
     UIVisualEffectView *gv = (UIVisualEffectView *)pill;
     t = [gv.contentView viewWithTag:1]; chev = (UIImageView *)[gv.contentView viewWithTag:2];
     if (![t.text isEqualToString:lab.text]) t.text = lab.text;
