@@ -852,6 +852,7 @@ static __weak UIView *gShareRoot;   // 2.2.18: the moved banner (taps on it are 
 // 2.2.19: Messages' banner kept being put back (moved, re-blurred) by iOS while we restyled it: the blinking.
 // Now it's hidden and Messages26 draws its own banner (iOS 26 look), whose Share / x press Messages' own buttons.
 #define SHAREOV_TAG (GLASS_TAG + 23)
+static BOOL gChatLeaving;
 static __weak UIView *gShareOrig; static __weak UIButton *gShareOrigBtn, *gShareOrigX;
 static void RemoveShareOverlayNow(void);
 @interface M26ShareTap : NSObject
