@@ -1001,7 +1001,9 @@ static void StyleEntry(UIView *entry) {
     // full-width strip across the bottom, in any of the app's windows, from the top of the bar down: hidden at the
     // layer (fading it wasn't enough, it got put back). Views that hold the bar only lose their background color.
     static CFTimeInterval lastSweep;
-    if (CACurrentMediaTime() - lastSweep > 0.4) { lastSweep = CACurrentMediaTime();
+    // 2.2.3: only for the message bar that's really on screen (Messages lays out a spare one that isn't in any
+    // window: the sweep ran on that one and looked in the wrong place)
+    if (entry.window && CACurrentMediaTime() - lastSweep > 0.4) { lastSweep = CACurrentMediaTime();
       NSMutableArray *band = [NSMutableArray array];   // 2.2: what's drawn down there (debug "band:")
       UIView *plusV = [entry viewWithTag:PLUS_TAG], *pillV = [entry viewWithTag:PILL_TAG];
       CGRect eR = [entry convertRect:entry.bounds toView:nil];
@@ -1011,6 +1013,9 @@ static void StyleEntry(UIView *entry) {
       NSMutableOrderedSet *wins = [NSMutableOrderedSet orderedSet];
       if (entry.window) [wins addObject:entry.window];
       if (entry.window.windowScene) [wins addObjectsFromArray:entry.window.windowScene.windows];
+      for (UIScene *sc in UIApplication.sharedApplication.connectedScenes) if ([sc isKindOfClass:[UIWindowScene class]]) [wins addObjectsFromArray:((UIWindowScene *)sc).windows];
+      SEL allW = NSSelectorFromString(@"allWindowsIncludingInternalWindows:onlyVisibleWindows:");
+      if ([UIWindow respondsToSelector:allW]) { @try { NSArray *aw = ((id (*)(id, SEL, BOOL, BOOL))objc_msgSend)([UIWindow class], allW, YES, YES); if ([aw isKindOfClass:[NSArray class]]) [wins addObjectsFromArray:aw]; } @catch (__unused id e) {} }
       [wins addObjectsFromArray:UIApplication.sharedApplication.windows];
       static NSHashTable *bandHidden; if (!bandHidden) bandHidden = [NSHashTable weakObjectsHashTable];
       for (UIWindow *win in wins) {
