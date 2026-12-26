@@ -949,7 +949,11 @@ static void StyleShareBanner(UIView *lab) {
             if (!pv) pv = pic;
         }
         NSValue *key = [NSValue valueWithCGSize:root.bounds.size];
-        if (pv && (!iv.image || ![objc_getAssociatedObject(ov, "m26picKey") isEqual:key])) {
+        // 2.2.21: Messages loads the photo a moment later: drawn again every second (it showed only sometimes)
+        CFTimeInterval lastPic = [objc_getAssociatedObject(ov, "m26picT") doubleValue];
+        BOOL redo = CACurrentMediaTime() - lastPic > 1.0;
+        if (redo) objc_setAssociatedObject(ov, "m26picT", @(CACurrentMediaTime()), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        if (pv && (redo || !iv.image || ![objc_getAssociatedObject(ov, "m26picKey") isEqual:key])) {
             UIGraphicsImageRenderer *ren = [[UIGraphicsImageRenderer alloc] initWithSize:pv.bounds.size];
             UIImage *im = [ren imageWithActions:^(UIGraphicsImageRendererContext *c) { [pv.layer renderInContext:c.CGContext]; }];
             if (im) { iv.image = im; objc_setAssociatedObject(ov, "m26picKey", key, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
@@ -959,12 +963,14 @@ static void StyleShareBanner(UIView *lab) {
             if (!subIV) { subIV = [UIImageView new]; subIV.tag = 8; subIV.contentMode = UIViewContentModeTopLeft; [ov addSubview:subIV]; }
             CGRect tr = [tl convertRect:tl.bounds toView:root], sr = [share convertRect:share.bounds toView:root];
             CGRect area = CGRectMake(CGRectGetMinX(tr), CGRectGetMaxY(tr) - 2, CGRectGetMinX(sr) - CGRectGetMinX(tr) - 4, root.bounds.size.height - CGRectGetMaxY(tr) + 2);
-            if (area.size.width > 10 && area.size.height > 6 && (!subIV.image || ![objc_getAssociatedObject(ov, "m26subKey") isEqual:key])) {
+            if (area.size.width > 10 && area.size.height > 6 && (redo || !subIV.image || ![objc_getAssociatedObject(ov, "m26subKey") isEqual:key])) {
+                // 2.2.21: the topmost views that sit wholly in the space under the question (the name and its emoji)
                 NSMutableArray *leaves = [NSMutableArray array];
+                CGRect inA = CGRectInset(area, -3, -3);
                 NSMutableArray *lq = [NSMutableArray arrayWithObject:root]; int ln = 0;
-                while (lq.count && ln++ < 300) { UIView *v = lq.firstObject; [lq removeObjectAtIndex:0];
+                while (lq.count && ln++ < 400) { UIView *v = lq.firstObject; [lq removeObjectAtIndex:0];
                     if (v == tl || v == pv || [v isKindOfClass:[UIButton class]] || (v != root && (v.hidden || v.alpha < 0.05))) continue;
-                    if (!v.subviews.count && v != root) { CGRect r = [v convertRect:v.bounds toView:root]; if (CGRectIntersectsRect(r, area) && CGRectGetMinY(r) >= CGRectGetMaxY(tr) - 4 && r.size.width < root.bounds.size.width * 0.8) [leaves addObject:v]; }
+                    if (v != root) { CGRect r = [v convertRect:v.bounds toView:root]; if (CGRectContainsRect(inA, r) && r.size.width > 3 && r.size.height > 3) { [leaves addObject:v]; continue; } }
                     [lq addObjectsFromArray:v.subviews]; }
                 if (leaves.count) {
                     UIGraphicsImageRenderer *ren = [[UIGraphicsImageRenderer alloc] initWithSize:area.size];
@@ -984,8 +990,9 @@ static void StyleShareBanner(UIView *lab) {
     xb.backgroundColor = [UIColor colorWithWhite:dark ? 1 : 0 alpha:dark ? 0.14 : 0.07];
     // under the name capsule
     UIView *np = nil;
-    for (UIWindow *ww in w.windowScene.windows) { UIView *x = [ww viewWithTag:GLASS_TAG + 21]; if (x.window && !x.hidden) { np = x; break; } }
-    CGFloat y = np ? CGRectGetMaxY([np convertRect:np.bounds toView:w]) + 16 : CGRectGetMaxY([root convertRect:root.bounds toView:w]) + 40;
+    for (UIWindow *ww in w.windowScene.windows) { UIView *x = [ww viewWithTag:GLASS_TAG + 21]; if (x.window && !x.hidden && x != ov) { np = x; break; } }
+    // 2.2.21: right under the name (Camy ›)
+    CGFloat y = np ? CGRectGetMaxY([np convertRect:np.bounds toView:w]) + 8 : CGRectGetMinY([root convertRect:root.bounds toView:w]) + 14;
     CGRect of = CGRectIntegral(CGRectMake(side, y, W - side * 2, H));
     UIImageView *subChk = (UIImageView *)[ov viewWithTag:8];
     if ((!CGRectEqualToRect(ov.frame, of) || (subChk.image && subChk.frame.size.height < 1)) && CGAffineTransformIsIdentity(ov.transform)) {
