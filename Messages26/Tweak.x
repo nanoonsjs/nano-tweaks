@@ -840,6 +840,61 @@ static void KBVLayout(UIView *self, SEL _cmd) { origKBVLayout(self, _cmd); HideA
 static void (*origKBVMove)(UIView *, SEL);
 static void KBVMove(UIView *self, SEL _cmd) { origKBVMove(self, _cmd); HideAccBackdrop(self); }
 
+// 2.2.13: "Share your name and photo?" banner: a round glass pill (iOS 26), blue Share, gray x
+#define SHAREPILL_TAG (GLASS_TAG + 22)
+static void StyleShareBanner(UILabel *lab) {
+    UIWindow *w = lab.window; if (!w) return;
+    UIView *banner = nil;
+    for (UIView *p = lab.superview; p && p != w; p = p.superview) if (p.bounds.size.width >= w.bounds.size.width * 0.95 && p.bounds.size.height < 130 && p.bounds.size.height > 40) { banner = p; break; }
+    if (!banner) return;
+    BOOL dark = IsDark(banner);
+    // its own flat background goes
+    if (banner.backgroundColor && CGColorGetAlpha(banner.backgroundColor.CGColor) > 0.02) banner.backgroundColor = UIColor.clearColor;
+    NSMutableArray *q = [NSMutableArray arrayWithArray:banner.subviews]; int n = 0;
+    UIButton *share = nil, *close = nil;
+    while (q.count && n++ < 200) { UIView *v = q.firstObject; [q removeObjectAtIndex:0];
+        if (v.tag == SHAREPILL_TAG) continue;
+        CGRect r = [v convertRect:v.bounds toView:banner];
+        if ([v isKindOfClass:[UIButton class]]) {
+            NSString *t = [(UIButton *)v titleForState:UIControlStateNormal] ?: ((UIButton *)v).titleLabel.text ?: ((UIButton *)v).configuration.title;
+            if (t.length) share = (UIButton *)v; else if (CGRectGetMidX(r) > banner.bounds.size.width * 0.75) close = (UIButton *)v;
+            continue;
+        }
+        if (r.size.width >= banner.bounds.size.width * 0.9 && ([v isKindOfClass:[UIVisualEffectView class]] || [NSStringFromClass(v.class) containsString:@"Backdrop"] || (v.backgroundColor && CGColorGetAlpha(v.backgroundColor.CGColor) > 0.02))) { if (!v.layer.hidden) v.layer.hidden = YES; continue; }
+        if (r.size.width >= banner.bounds.size.width * 0.9 && r.size.height <= 2) { v.layer.hidden = YES; continue; }   // hairline
+        [q addObjectsFromArray:v.subviews]; }
+    UIView *pill = [banner viewWithTag:SHAREPILL_TAG];
+    if (!pill) { pill = GlassView(banner); pill.tag = SHAREPILL_TAG; pill.userInteractionEnabled = NO; [banner insertSubview:pill atIndex:0]; }
+    else if (banner.subviews.firstObject != pill) [banner sendSubviewToBack:pill];
+    CGRect pf = CGRectInset(banner.bounds, 8, 2);
+    if (!CGRectEqualToRect(pill.frame, pf)) { pill.frame = pf; pill.layer.cornerRadius = pf.size.height / 2; pill.layer.cornerCurve = kCACornerCurveContinuous; RimFit(pill, dark); }
+    if (share) {
+        UIColor *blue = [UIColor colorWithRed:0.0 green:0.48 blue:1.0 alpha:1];
+        if (share.configuration) {
+            UIButtonConfiguration *c = [share.configuration copy];
+            UIBackgroundConfiguration *bgc = c.background; bgc.backgroundColor = blue; bgc.visualEffect = nil; c.background = bgc;
+            c.baseForegroundColor = UIColor.whiteColor; c.cornerStyle = UIButtonConfigurationCornerStyleCapsule;
+            if (![c.background.backgroundColor isEqual:share.configuration.background.backgroundColor] || ![c.baseForegroundColor isEqual:share.configuration.baseForegroundColor]) share.configuration = c;
+        } else {
+            if (![share.backgroundColor isEqual:blue]) share.backgroundColor = blue;
+            [share setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
+            share.layer.cornerRadius = share.bounds.size.height / 2; share.layer.cornerCurve = kCACornerCurveContinuous;
+        }
+        share.titleLabel.font = [UIFont systemFontOfSize:17 weight:UIFontWeightBold];
+    }
+    if (close) {
+        CALayer *c = nil; for (CALayer *l in close.layer.sublayers) if ([l.name isEqualToString:@"m26.xcircle"]) c = l;
+        if (!c) { c = [CALayer layer]; c.name = @"m26.xcircle"; [close.layer insertSublayer:c atIndex:0]; }
+        CGFloat d = 40;
+        [CATransaction begin]; [CATransaction setDisableActions:YES];
+        c.frame = CGRectMake(close.bounds.size.width / 2 - d / 2, close.bounds.size.height / 2 - d / 2, d, d); c.cornerRadius = d / 2;
+        c.backgroundColor = [UIColor colorWithWhite:dark ? 1 : 0 alpha:dark ? 0.16 : 0.08].CGColor;
+        [CATransaction commit];
+        close.tintColor = [UIColor colorWithWhite:dark ? 1 : 0 alpha:0.6];
+        if (close.clipsToBounds) close.clipsToBounds = NO;
+    }
+    for (UIView *p = pill.superview; p && p != w; p = p.superview) { if (p.clipsToBounds) p.clipsToBounds = NO; if (p == banner.superview) break; }
+}
 static CGFloat gWantBottom = -1;   // 2.2.12: where the box's bottom was put (in the bar)
 static void StyleEntry(UIView *entry);
 // 2.2.12: the box was sometimes off by 20-35 points (a gap over the keyboard, or under its top): Messages / Liquid
@@ -1142,6 +1197,13 @@ static void StyleEntry(UIView *entry) {
           NSMutableArray *q = [NSMutableArray arrayWithObject:win]; int n = 0;
           while (q.count && n++ < 3000) { UIView *v = q.firstObject; [q removeObjectAtIndex:0];
               if (v == field || v == plusV || v == pillV || v.tag == GLASS_TAG) continue;
+              // 2.2.13: the last gray strip: the split view's own gray (#38383A) behind the chat, showing at the
+              // bottom when Messages puts the bar away. Same as the chat's background now.
+              if ([NSStringFromClass(v.class) hasPrefix:@"_UISplitViewController"] && v.backgroundColor && CGColorGetAlpha(v.backgroundColor.CGColor) > 0.02) {
+                  UIColor *want = UIColor.systemBackgroundColor;
+                  if (![v.backgroundColor isEqual:want]) v.backgroundColor = want;
+              }
+
               if ([v isKindOfClass:[UIScrollView class]] && v.bounds.size.height > 300) continue;   // the messages themselves
               // Messages' own bottom toolbar (select messages -> delete / forward) is never touched
               if ([v isKindOfClass:[UIToolbar class]]) {
@@ -1187,6 +1249,15 @@ static void StyleEntry(UIView *entry) {
               }
               if (!holds && CGRectGetMaxY(r) < top) continue;   // nothing down there
               [q addObjectsFromArray:v.subviews]; }
+      }
+      // 2.2.13: the share-your-name banner at the top
+      for (UIWindow *win in wins) {
+          if (win.hidden || win == entry.window) continue;
+          NSMutableArray *sq = [NSMutableArray arrayWithObject:win]; int sn = 0; BOOL found = NO;
+          while (sq.count && sn++ < 2500 && !found) { UIView *v = sq.firstObject; [sq removeObjectAtIndex:0];
+              if (v.hidden || ([v isKindOfClass:[UIScrollView class]] && v.bounds.size.height > 300)) continue;
+              if ([v isKindOfClass:[UILabel class]] && [((UILabel *)v).text hasPrefix:@"Share your name"]) { @try { StyleShareBanner((UILabel *)v); } @catch (__unused id e) {} found = YES; break; }
+              [sq addObjectsFromArray:v.subviews]; }
       }
       // 2.2.2: where the bar itself is (each view holding it, in its window) and which windows were looked at
       NSMutableArray *chain = [NSMutableArray array];
