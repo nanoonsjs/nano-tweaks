@@ -849,87 +849,114 @@ static void LabSetAttr(UILabel *self, SEL _cmd, NSAttributedString *t) { origLab
 // 2.2.13: "Share your name and photo?" banner: a round glass pill (iOS 26), blue Share, gray x
 #define SHAREPILL_TAG (GLASS_TAG + 22)
 static __weak UIView *gShareRoot;   // 2.2.18: the moved banner (taps on it are routed by the window hook)
+// 2.2.19: Messages' banner kept being put back (moved, re-blurred) by iOS while we restyled it: the blinking.
+// Now it's hidden and Messages26 draws its own banner (iOS 26 look), whose Share / x press Messages' own buttons.
+#define SHAREOV_TAG (GLASS_TAG + 23)
+static __weak UIView *gShareOrig; static __weak UIButton *gShareOrigBtn, *gShareOrigX;
+static void RemoveShareOverlayNow(void);
+@interface M26ShareTap : NSObject
++ (instancetype)shared;
+@end
+@implementation M26ShareTap
++ (instancetype)shared { static M26ShareTap *t; static dispatch_once_t o; dispatch_once(&o, ^{ t = [M26ShareTap new]; }); return t; }
+- (void)share:(UIButton *)b { RemoveShareOverlayNow(); [gShareOrigBtn sendActionsForControlEvents:UIControlEventTouchUpInside]; }
+- (void)close:(UIButton *)b {
+    UIView *ov = b.superview; while (ov && ov.tag != SHAREOV_TAG) ov = ov.superview;
+    [UIView animateWithDuration:0.25 animations:^{ ov.alpha = 0; ov.transform = CGAffineTransformMakeScale(0.92, 0.92); } completion:^(BOOL d) { [ov removeFromSuperview]; }];
+    [gShareOrigX sendActionsForControlEvents:UIControlEventTouchUpInside];
+}
+@end
+static void RemoveShareOverlay(void);
+static void RemoveShareOverlayNow(void) { RemoveShareOverlay(); }
+static void RemoveShareOverlay(void) {
+    for (UIScene *sc in UIApplication.sharedApplication.connectedScenes) if ([sc isKindOfClass:[UIWindowScene class]]) for (UIWindow *w in ((UIWindowScene *)sc).windows) [[w viewWithTag:SHAREOV_TAG] removeFromSuperview];
+}
 static void StyleShareBanner(UIView *lab) {
-    UIWindow *w = lab.window; if (!w) return;
+    UIWindow *w = lab.window; if (!w || gChatLeaving) { RemoveShareOverlay(); return; }
     UIView *banner = nil;
     for (UIView *p = lab.superview; p && p != w; p = p.superview) if (p.bounds.size.width >= w.bounds.size.width * 0.95 && p.bounds.size.height < 130 && p.bounds.size.height > 40) { banner = p; break; }
     if (!banner) return;
-    // 2.2.18: the banner is a blur view (the button sits in its content view): the blur itself goes, and the whole
-    // thing moves together, so no old gray band is left behind
-    UIView *root = banner;
-    if ([banner.superview isKindOfClass:[UIVisualEffectView class]]) root = banner.superview;
-    else if ([banner isKindOfClass:[UIVisualEffectView class]]) banner = ((UIVisualEffectView *)banner).contentView;
-    gShareRoot = root;
-    BOOL dark = IsDark(banner);
-    if ([root isKindOfClass:[UIVisualEffectView class]]) {
-        UIVisualEffectView *ev = (UIVisualEffectView *)root;
-        if (ev.effect) ev.effect = nil;
-        for (UIView *x in ev.subviews) if (x != ev.contentView && !x.layer.hidden) x.layer.hidden = YES;
-    }
-    for (UIView *x = banner; x; x = (x == root ? nil : x.superview)) if (x.backgroundColor && CGColorGetAlpha(x.backgroundColor.CGColor) > 0.02) x.backgroundColor = UIColor.clearColor;
-    NSMutableArray *q = [NSMutableArray arrayWithArray:banner.subviews]; int n = 0;
-    UIButton *share = nil, *close = nil;
-    while (q.count && n++ < 200) { UIView *v = q.firstObject; [q removeObjectAtIndex:0];
-        if (v.tag == SHAREPILL_TAG) continue;
-        CGRect r = [v convertRect:v.bounds toView:banner];
+    UIView *root = [banner.superview isKindOfClass:[UIVisualEffectView class]] ? banner.superview : banner;
+    // something opened over the chat (the share sheet, a menu): ours steps away
+    UIResponder *rsp = root; while (rsp && ![rsp isKindOfClass:[UIViewController class]]) rsp = rsp.nextResponder;
+    UIViewController *rvc = (UIViewController *)rsp;
+    if (rvc.presentedViewController || rvc.navigationController.presentedViewController) { RemoveShareOverlay(); return; }
+    // what it says / shows
+    NSMutableArray *labs = [NSMutableArray array]; UIImageView *pic = nil; UIButton *share = nil, *close = nil;
+    NSMutableArray *q = [NSMutableArray arrayWithObject:root]; int n = 0;
+    while (q.count && n++ < 300) { UIView *v = q.firstObject; [q removeObjectAtIndex:0];
+        CGRect r = [v convertRect:v.bounds toView:root];
         if ([v isKindOfClass:[UIButton class]]) {
             NSString *t = [(UIButton *)v titleForState:UIControlStateNormal] ?: ((UIButton *)v).titleLabel.text ?: ((UIButton *)v).configuration.title;
-            if (t.length) share = (UIButton *)v; else if (CGRectGetMidX(r) > banner.bounds.size.width * 0.75) close = (UIButton *)v;
+            if (t.length) share = (UIButton *)v; else if (CGRectGetMidX(r) > root.bounds.size.width * 0.75) close = (UIButton *)v;
             continue;
         }
-        if (r.size.width >= banner.bounds.size.width * 0.9 && ([v isKindOfClass:[UIVisualEffectView class]] || [NSStringFromClass(v.class) containsString:@"Backdrop"] || (v.backgroundColor && CGColorGetAlpha(v.backgroundColor.CGColor) > 0.02))) { if (!v.layer.hidden) v.layer.hidden = YES; continue; }
-        if (r.size.width >= banner.bounds.size.width * 0.9 && r.size.height <= 2) { v.layer.hidden = YES; continue; }   // hairline
+        if ([v isKindOfClass:[UILabel class]] && ((UILabel *)v).text.length) [labs addObject:v];
+        if ([v isKindOfClass:[UIImageView class]] && ((UIImageView *)v).image && r.size.width >= 24 && CGRectGetMidX(r) < root.bounds.size.width * 0.3 && (!pic || r.size.width > pic.bounds.size.width)) pic = (UIImageView *)v;
         [q addObjectsFromArray:v.subviews]; }
-    // the pill: our own, never handed to the liquid glass check (that one switched it on and off: the blinking)
-    UIView *pill = [banner viewWithTag:SHAREPILL_TAG];
-    if (!pill) {
-        pill = GlassView(banner); pill.tag = SHAREPILL_TAG; pill.userInteractionEnabled = NO; pill.accessibilityIdentifier = @"ng.skip";
-        pill.clipsToBounds = YES;
-        UIView *lg = NGOn() ? NGMake(pill.bounds) : nil;
-        if (lg) { lg.tag = 7; [((UIVisualEffectView *)pill).contentView addSubview:lg]; ((UIVisualEffectView *)pill).effect = nil; }
-        [banner insertSubview:pill atIndex:0];
-    } else if (banner.subviews.firstObject != pill) [banner sendSubviewToBack:pill];
-    // lower, under the name capsule (iOS 26)
-    {
-        UIView *np = nil;
-        for (UIWindow *ww in w.windowScene.windows) { UIView *x = [ww viewWithTag:GLASS_TAG + 21]; if (x.window && !x.hidden) { np = x; break; } }
-        CGFloat top0 = CGRectGetMinY([root convertRect:root.bounds toView:nil]) - root.transform.ty;
-        CGFloat want = np ? CGRectGetMaxY([np convertRect:np.bounds toView:nil]) + 22 : top0 + 50;
-        CGFloat ty = round(MAX(0, MIN(160, want - top0)));
-        if (fabs(root.transform.ty - ty) > 1) root.transform = CGAffineTransformMakeTranslation(0, ty);
+    if (!share) return;
+    gShareOrig = root; gShareOrigBtn = share; gShareOrigX = close;
+    [labs sortUsingComparator:^NSComparisonResult(UIView *a, UIView *b) { return CGRectGetMinY([a convertRect:a.bounds toView:nil]) < CGRectGetMinY([b convertRect:b.bounds toView:nil]) ? NSOrderedAscending : NSOrderedDescending; }];
+    // Messages' own one: out of sight (still there, its buttons are pressed for ours)
+    if (!root.layer.hidden) root.layer.hidden = YES;
+    BOOL dark = IsDark(w);
+    CGFloat W = w.bounds.size.width, H = 84, side = 14;
+    UIView *ov = [w viewWithTag:SHAREOV_TAG];
+    UILabel *t1, *t2; UIImageView *iv; UIButton *sb, *xb;
+    if (!ov) {
+        ov = [UIView new]; ov.tag = SHAREOV_TAG;
+        UIVisualEffectView *g = GlassView(ov); g.tag = 1; g.userInteractionEnabled = NO; g.accessibilityIdentifier = @"ng.skip"; g.clipsToBounds = YES;
+        UIView *lg = NGOn() ? NGMake(CGRectZero) : nil;
+        if (lg) { lg.tag = 7; [g.contentView addSubview:lg]; g.effect = nil; }
+        [ov addSubview:g];
+        iv = [UIImageView new]; iv.tag = 2; iv.contentMode = UIViewContentModeScaleAspectFill; iv.clipsToBounds = YES; [ov addSubview:iv];
+        t1 = [UILabel new]; t1.tag = 3; t1.font = [UIFont systemFontOfSize:17 weight:UIFontWeightSemibold]; t1.numberOfLines = 2; [ov addSubview:t1];
+        t2 = [UILabel new]; t2.tag = 4; t2.font = [UIFont systemFontOfSize:16]; [ov addSubview:t2];
+        sb = [UIButton buttonWithType:UIButtonTypeCustom]; sb.tag = 5;
+        sb.backgroundColor = [UIColor colorWithRed:0.0 green:0.48 blue:1.0 alpha:1];
+        sb.titleLabel.font = [UIFont systemFontOfSize:18 weight:UIFontWeightBold];
+        [sb setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
+        sb.layer.cornerCurve = kCACornerCurveContinuous;
+        [sb addTarget:[M26ShareTap shared] action:@selector(share:) forControlEvents:UIControlEventTouchUpInside];
+        [ov addSubview:sb];
+        xb = [UIButton buttonWithType:UIButtonTypeSystem]; xb.tag = 6;
+        [xb setImage:[UIImage systemImageNamed:@"xmark" withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:17 weight:UIImageSymbolWeightSemibold]] forState:UIControlStateNormal];
+        [xb addTarget:[M26ShareTap shared] action:@selector(close:) forControlEvents:UIControlEventTouchUpInside];
+        [ov addSubview:xb];
+        [w addSubview:ov];
+        ov.alpha = 0; [UIView animateWithDuration:0.25 animations:^{ ov.alpha = 1; }];
     }
-    // bigger than the row it holds, like iOS 26's
-    CGRect pf = CGRectInset(banner.bounds, 10, -12);
-    if (!CGRectEqualToRect(pill.frame, pf)) {
-        pill.frame = pf; pill.layer.cornerRadius = pf.size.height / 2; pill.layer.cornerCurve = kCACornerCurveContinuous; RimFit(pill, dark);
-        UIView *lg = [((UIVisualEffectView *)pill).contentView viewWithTag:7]; if (lg) NGFit(lg, pill.bounds, pf.size.height / 2);
+    if (w.subviews.lastObject != ov) [w bringSubviewToFront:ov];
+    UIVisualEffectView *g = (UIVisualEffectView *)[ov viewWithTag:1];
+    iv = (UIImageView *)[ov viewWithTag:2]; t1 = (UILabel *)[ov viewWithTag:3]; t2 = (UILabel *)[ov viewWithTag:4]; sb = (UIButton *)[ov viewWithTag:5]; xb = (UIButton *)[ov viewWithTag:6];
+    NSString *title = labs.count ? ((UILabel *)labs[0]).text : @"Share your name and photo?";
+    NSString *sub = labs.count > 1 ? ((UILabel *)labs[1]).text : @"";
+    if (![t1.text isEqualToString:title]) t1.text = title;
+    if (![t2.text isEqualToString:sub]) t2.text = sub;
+    if (pic.image && iv.image != pic.image) iv.image = pic.image;
+    NSString *st = [share titleForState:UIControlStateNormal] ?: share.titleLabel.text ?: share.configuration.title ?: @"Share";
+    if (![[sb titleForState:UIControlStateNormal] isEqualToString:st]) [sb setTitle:st forState:UIControlStateNormal];
+    t1.textColor = Ink(w); t2.textColor = [UIColor colorWithWhite:dark ? 1 : 0 alpha:0.5];
+    xb.tintColor = [UIColor colorWithWhite:dark ? 1 : 0 alpha:0.6];
+    xb.backgroundColor = [UIColor colorWithWhite:dark ? 1 : 0 alpha:dark ? 0.14 : 0.07];
+    // under the name capsule
+    UIView *np = nil;
+    for (UIWindow *ww in w.windowScene.windows) { UIView *x = [ww viewWithTag:GLASS_TAG + 21]; if (x.window && !x.hidden) { np = x; break; } }
+    CGFloat y = np ? CGRectGetMaxY([np convertRect:np.bounds toView:w]) + 30 : CGRectGetMaxY([root convertRect:root.bounds toView:w]) + 40;
+    CGRect of = CGRectIntegral(CGRectMake(side, y, W - side * 2, H));
+    if (!CGRectEqualToRect(ov.frame, of) && CGAffineTransformIsIdentity(ov.transform)) {
+        ov.frame = of;
+        g.frame = ov.bounds; g.layer.cornerRadius = H / 2; g.layer.cornerCurve = kCACornerCurveContinuous; RimFit(g, dark);
+        UIView *lg = [g.contentView viewWithTag:7]; if (lg) NGFit(lg, g.bounds, H / 2);
+        CGFloat ps = 52; iv.frame = CGRectMake(14, (H - ps) / 2, ps, ps); iv.layer.cornerRadius = ps / 2;
+        CGFloat xs = 42; xb.frame = CGRectMake(of.size.width - 14 - xs, (H - xs) / 2, xs, xs); xb.layer.cornerRadius = xs / 2;
+        CGFloat sw = MAX(84, ceil([sb.titleLabel sizeThatFits:CGSizeMake(200, 40)].width) + 36), sh = 44;
+        sb.frame = CGRectMake(CGRectGetMinX(xb.frame) - 10 - sw, (H - sh) / 2, sw, sh); sb.layer.cornerRadius = sh / 2;
+        CGFloat tx = CGRectGetMaxX(iv.frame) + 12, tw = CGRectGetMinX(sb.frame) - 10 - tx;
+        CGSize s1 = [t1 sizeThatFits:CGSizeMake(tw, 60)]; CGFloat h2 = sub.length ? 20 : 0;
+        CGFloat ty = (H - s1.height - h2) / 2;
+        t1.frame = CGRectMake(tx, ty, tw, s1.height); t2.frame = CGRectMake(tx, ty + s1.height, tw, h2);
     }
-    if (share) {
-        UIColor *blue = [UIColor colorWithRed:0.0 green:0.48 blue:1.0 alpha:1];
-        if (share.configuration) {
-            UIButtonConfiguration *c = [share.configuration copy];
-            UIBackgroundConfiguration *bgc = c.background; bgc.backgroundColor = blue; bgc.visualEffect = nil; c.background = bgc;
-            c.baseForegroundColor = UIColor.whiteColor; c.cornerStyle = UIButtonConfigurationCornerStyleCapsule;
-            if (![c.background.backgroundColor isEqual:share.configuration.background.backgroundColor] || ![c.baseForegroundColor isEqual:share.configuration.baseForegroundColor]) share.configuration = c;
-        } else {
-            if (![share.backgroundColor isEqual:blue]) share.backgroundColor = blue;
-            [share setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
-            share.layer.cornerRadius = share.bounds.size.height / 2; share.layer.cornerCurve = kCACornerCurveContinuous;
-        }
-        if (!CGAffineTransformEqualToTransform(share.transform, CGAffineTransformMakeScale(1.12, 1.12))) share.transform = CGAffineTransformMakeScale(1.12, 1.12);
-    }
-    if (close) {
-        CALayer *c = nil; for (CALayer *l in close.layer.sublayers) if ([l.name isEqualToString:@"m26.xcircle"]) c = l;
-        if (!c) { c = [CALayer layer]; c.name = @"m26.xcircle"; [close.layer insertSublayer:c atIndex:0]; }
-        CGFloat d = 42;
-        [CATransaction begin]; [CATransaction setDisableActions:YES];
-        c.frame = CGRectMake(close.bounds.size.width / 2 - d / 2, close.bounds.size.height / 2 - d / 2, d, d); c.cornerRadius = d / 2;
-        c.backgroundColor = [UIColor colorWithWhite:dark ? 1 : 0 alpha:dark ? 0.16 : 0.08].CGColor;
-        [CATransaction commit];
-        close.tintColor = [UIColor colorWithWhite:dark ? 1 : 0 alpha:0.6];
-        if (close.clipsToBounds) close.clipsToBounds = NO;
-    }
-    for (UIView *p = pill.superview; p && p != w; p = p.superview) { if (p.clipsToBounds) p.clipsToBounds = NO; if (p == root.superview) break; }
 }
 // 2.2.18: the banner is drawn lower than where Messages put it, so taps there wouldn't reach it: the window
 // hands them over
@@ -1316,6 +1343,7 @@ static void StyleEntry(UIView *entry) {
       // 2.2.13: the share-your-name banner at the top
       static __weak UIView *shareBtn;
       [band insertObject:[NSString stringWithFormat:@"share:%@", gShareLab.window ? @"lab" : (shareBtn.window ? [NSString stringWithFormat:@"btn in %@", NSStringFromClass(shareBtn.superview.class)] : @"-")] atIndex:0];
+      if (!gShareOrig.window || !gShareOrigBtn.window) { if (gShareOrig || gShareOrigBtn) { gShareOrig = nil; RemoveShareOverlay(); } }
       if (gShareLab.window) { @try { StyleShareBanner(gShareLab); } @catch (__unused id e) {} }
       else if (shareBtn.window) { @try { StyleShareBanner(shareBtn); } @catch (__unused id e) {} }
       else for (UIWindow *win in wins) {
@@ -2139,6 +2167,7 @@ static void NameOverlay(UINavigationBar *nb, BOOL show) {
 static void (*origChatWillDis)(id, SEL, BOOL);
 static void ChatWillDis(UIViewController *self, SEL _cmd, BOOL an) {
     gChatLeaving = YES;
+    RemoveShareOverlay();
     UINavigationBar *nb = self.navigationController.navigationBar ?: gChatBar;
     [[nb viewWithTag:NAMEPILL_TAG] removeFromSuperview];
     origChatWillDis(self, _cmd, an);
