@@ -824,8 +824,19 @@ static void HideAccBackdrop(UIView *v) {
     if (!host || ![gEntry isDescendantOfView:host]) return;
     if (!v.layer.hidden) v.layer.hidden = YES;
 }
+// 2.2.9: once the sweep hides a strip view, UIKit kept showing it again: marked views stay hidden
+static char kM26Kill;
+static BOOL M26Killed(UIView *v) { return [objc_getAssociatedObject(v, &kM26Kill) boolValue]; }
+static void M26Kill(UIView *v) { objc_setAssociatedObject(v, &kM26Kill, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC); if (!v.layer.hidden) v.layer.hidden = YES; }
+static void M26Unkill(UIView *v) { if (!M26Killed(v)) return; objc_setAssociatedObject(v, &kM26Kill, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC); v.layer.hidden = NO; }
+static void (*origKBVSetHidden)(UIView *, SEL, BOOL);
+static void KBVSetHidden(UIView *self, SEL _cmd, BOOL h) { origKBVSetHidden(self, _cmd, M26Killed(self) ? YES : h); }
+// 2.2.9: Messages crashed picking an app from the strip (UIKit failed adding the keyboard's own constraints):
+// that one UIKit call is guarded so a bad constraint can't take the app down
+static void (*origHostVis)(id, SEL, id);
+static void HostVis(id self, SEL _cmd, id placement) { @try { origHostVis(self, _cmd, placement); } @catch (__unused id e) {} }
 static void (*origKBVLayout)(UIView *, SEL);
-static void KBVLayout(UIView *self, SEL _cmd) { origKBVLayout(self, _cmd); HideAccBackdrop(self); }
+static void KBVLayout(UIView *self, SEL _cmd) { origKBVLayout(self, _cmd); HideAccBackdrop(self); if (M26Killed(self) && !self.layer.hidden) self.layer.hidden = YES; }
 static void (*origKBVMove)(UIView *, SEL);
 static void KBVMove(UIView *self, SEL _cmd) { origKBVMove(self, _cmd); HideAccBackdrop(self); }
 
@@ -1078,10 +1089,15 @@ static void StyleEntry(UIView *entry) {
               // Messages' own bottom toolbar (select messages -> delete / forward) is never touched
               if ([v isKindOfClass:[UIToolbar class]]) {
                   NSMutableArray *tq = [NSMutableArray arrayWithObject:v]; int tn = 0;
-                  while (tq.count && tn++ < 200) { UIView *x = tq.lastObject; [tq removeLastObject]; if ([bandHidden containsObject:x] || (x == v && x.layer.hidden)) { x.layer.hidden = NO; [bandHidden removeObject:x]; } [tq addObjectsFromArray:x.subviews]; }
+                  while (tq.count && tn++ < 200) { UIView *x = tq.lastObject; [tq removeLastObject]; if ([bandHidden containsObject:x] || (x == v && x.layer.hidden)) { M26Unkill(x); x.layer.hidden = NO; [bandHidden removeObject:x]; } [tq addObjectsFromArray:x.subviews]; }
                   continue;
               }
               CGRect r = [v convertRect:v.bounds toView:nil];
+              { NSString *vn = NSStringFromClass(v.class);
+                if (![NSStringFromClass(win.class) containsString:@"RemoteKeyboard"] && [vn hasPrefix:@"LG"] && ![v.accessibilityIdentifier isEqualToString:@"nano.glass"]
+                    && CGRectGetMaxY(r) >= top && r.size.height < 200 && !LGHoldsContent(v)) {
+                    if (band.count < 14) [band addObject:[NSString stringWithFormat:@"x%@ %.0f@%.0f", [vn substringToIndex:MIN((NSUInteger)16, vn.length)], r.size.height, CGRectGetMinY(r)]];
+                    M26Kill(v); [bandHidden addObject:v]; continue; } }
               BOOL holds = [field isDescendantOfView:v] || (plusV && [plusV isDescendantOfView:v]) || (pillV && [pillV isDescendantOfView:v]);
               BOOL strip = r.size.width >= SW * 0.9 && (CGRectGetMinY(r) >= top || CGRectGetMinY(r) >= SH - 240) && CGRectGetMaxY(r) >= SH - 40 && CGRectGetMinY(r) < SH - 10 && r.size.height < 260 && r.size.height > 20 && v != win;
               if (strip) {
@@ -1101,7 +1117,7 @@ static void StyleEntry(UIView *entry) {
                       }
                   } else if ([v isKindOfClass:[UIVisualEffectView class]] || [cn containsString:@"VisualEffect"] || [cn hasPrefix:@"LG"] || [cn containsString:@"Background"] || [cn containsString:@"Backdrop"] || [cn containsString:@"Blur"] || [cn containsString:@"EdgeEffect"]
                              || (v.backgroundColor && CGColorGetAlpha(v.backgroundColor.CGColor) > 0.02) || v.layer.contents) {
-                      if (!v.layer.hidden) { v.layer.hidden = YES; [bandHidden addObject:v]; }
+                      M26Kill(v); [bandHidden addObject:v];
                       continue;
                   } else {
                       // 2.2.4: a plain view down there: only its own drawn layers go (its children stay)
@@ -1145,7 +1161,9 @@ static void StyleEntry(UIView *entry) {
       NSMutableArray *probe = [NSMutableArray array];
       for (UIWindow *win in wins) {
           if (win.hidden) continue;
-          CGPoint pt = CGPointMake(8, win.bounds.size.height - 12);
+          for (int pi = 0; pi < 2; pi++) {
+          CGPoint pt = pi == 0 ? CGPointMake(8, win.bounds.size.height - 12) : CGPointMake(8, CGRectGetMaxY(eR) - 3);
+          if (pi == 1 && CGRectGetMaxY(eR) > win.bounds.size.height - 30) continue;
           NSMutableArray *hits = [NSMutableArray array];
           NSMutableArray *pq = [NSMutableArray arrayWithObject:win]; int pn = 0;
           while (pq.count && pn++ < 4000) { UIView *x = pq.firstObject; [pq removeObjectAtIndex:0];
@@ -1158,7 +1176,8 @@ static void StyleEntry(UIView *entry) {
               if (paints || nl) [hits addObject:[NSString stringWithFormat:@"%@%@ %.0f@%.0f%@", [xn substringToIndex:MIN((NSUInteger)20, xn.length)], paints ? @"!" : @"", xr.size.height, CGRectGetMinY(xr), nl ? [NSString stringWithFormat:@" L%ld", (long)nl] : @""]];
               [pq addObjectsFromArray:x.subviews]; }
           NSString *wn2 = NSStringFromClass(win.class);
-          [probe addObject:[NSString stringWithFormat:@"[%@] %@", [wn2 substringToIndex:MIN((NSUInteger)8, wn2.length)], hits.count ? [hits componentsJoinedByString:@" > "] : @"-"]];
+          [probe addObject:[NSString stringWithFormat:@"[%@ y%.0f] %@", [wn2 substringToIndex:MIN((NSUInteger)8, wn2.length)], pt.y, hits.count ? [hits componentsJoinedByString:@" > "] : @"-"]];
+          }
       }
       gBandDebug = [NSString stringWithFormat:@"%@\n top=%.0f bar: %@\n wins: %@\n rk: %@\n probe: %@", band.count ? [band componentsJoinedByString:@", "] : @"-", top, [chain componentsJoinedByString:@" < "], [wn componentsJoinedByString:@", "], rk.count ? [rk componentsJoinedByString:@", "] : @"-", [probe componentsJoinedByString:@"\n "]]; }
     if (entry.backgroundColor && CGColorGetAlpha(entry.backgroundColor.CGColor) > 0) entry.backgroundColor = UIColor.clearColor;
@@ -6214,7 +6233,10 @@ static void MsgAuthCancel(CFNotificationCenterRef c, void *o, CFNotificationName
         @try { HookThemes(); } @catch (__unused id ex) {}
         { Class KBV = NSClassFromString(@"UIKBVisualEffectView");
           if (KBV) { MSHookMessageEx(KBV, @selector(layoutSubviews), (IMP)KBVLayout, (IMP *)&origKBVLayout);
-                     MSHookMessageEx(KBV, @selector(didMoveToWindow), (IMP)KBVMove, (IMP *)&origKBVMove); } }
+                     MSHookMessageEx(KBV, @selector(didMoveToWindow), (IMP)KBVMove, (IMP *)&origKBVMove);
+                     MSHookMessageEx(KBV, @selector(setHidden:), (IMP)KBVSetHidden, (IMP *)&origKBVSetHidden); } }
+        { Class HI = NSClassFromString(@"UIInputWindowControllerHostingItem");
+          if (HI && [HI instancesRespondToSelector:@selector(updateVisibilityConstraintsForPlacement:)]) MSHookMessageEx(HI, @selector(updateVisibilityConstraintsForPlacement:), (IMP)HostVis, (IMP *)&origHostVis); }
         { Class CC2 = NSClassFromString(@"CKChatController");
           if (CC2) { MSHookMessageEx(CC2, @selector(viewWillDisappear:), (IMP)ChatWillDis, (IMP *)&origChatWillDis);
                      MSHookMessageEx(CC2, @selector(viewWillAppear:), (IMP)ChatWillApp, (IMP *)&origChatWillApp); } }
