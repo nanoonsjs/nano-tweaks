@@ -848,7 +848,7 @@ static void (*origLabSetAttr)(UILabel *, SEL, NSAttributedString *);
 static void LabSetAttr(UILabel *self, SEL _cmd, NSAttributedString *t) { origLabSetAttr(self, _cmd, t); if (t.length > 14 && [t.string hasPrefix:@"Share your name"]) gShareLab = self; }
 // 2.2.13: "Share your name and photo?" banner: a round glass pill (iOS 26), blue Share, gray x
 #define SHAREPILL_TAG (GLASS_TAG + 22)
-static void StyleShareBanner(UILabel *lab) {
+static void StyleShareBanner(UIView *lab) {
     UIWindow *w = lab.window; if (!w) return;
     UIView *banner = nil;
     for (UIView *p = lab.superview; p && p != w; p = p.superview) if (p.bounds.size.width >= w.bounds.size.width * 0.95 && p.bounds.size.height < 130 && p.bounds.size.height > 40) { banner = p; break; }
@@ -872,6 +872,16 @@ static void StyleShareBanner(UILabel *lab) {
     UIView *pill = [banner viewWithTag:SHAREPILL_TAG];
     if (!pill) { pill = GlassView(banner); pill.tag = SHAREPILL_TAG; pill.userInteractionEnabled = NO; [banner insertSubview:pill atIndex:0]; }
     else if (banner.subviews.firstObject != pill) [banner sendSubviewToBack:pill];
+    // 2.2.16: lower, under the name capsule (iOS 26)
+    {
+        UIView *np = nil;
+        for (UIWindow *ww in w.windowScene.windows) { UIView *x = [ww viewWithTag:GLASS_TAG + 21]; if (x.window && !x.hidden) { np = x; break; } }
+        CGFloat top0 = CGRectGetMinY([banner.superview convertRect:CGRectApplyAffineTransform(banner.frame, CGAffineTransformInvert(banner.transform)) toView:nil]);
+        if (CGAffineTransformIsIdentity(banner.transform)) top0 = CGRectGetMinY([banner convertRect:banner.bounds toView:nil]);
+        CGFloat want = np ? CGRectGetMaxY([np convertRect:np.bounds toView:nil]) + 10 : top0 + 40;
+        CGFloat ty = MAX(0, MIN(140, want - top0));
+        if (fabs(banner.transform.ty - ty) > 0.5) banner.transform = CGAffineTransformMakeTranslation(0, ty);
+    }
     CGRect pf = CGRectInset(banner.bounds, 8, 2);
     if (!CGRectEqualToRect(pill.frame, pf)) { pill.frame = pf; pill.layer.cornerRadius = pf.size.height / 2; pill.layer.cornerCurve = kCACornerCurveContinuous; RimFit(pill, dark); }
     if (share) {
@@ -1270,13 +1280,19 @@ static void StyleEntry(UIView *entry) {
               [q addObjectsFromArray:v.subviews]; }
       }
       // 2.2.13: the share-your-name banner at the top
-      [band insertObject:[NSString stringWithFormat:@"share:%@", gShareLab ? (gShareLab.window ? [NSString stringWithFormat:@"%@ in %@", NSStringFromClass(gShareLab.superview.class), NSStringFromClass(gShareLab.superview.superview.class)] : @"nowin") : @"-"] atIndex:0];
+      static __weak UIView *shareBtn;
+      [band insertObject:[NSString stringWithFormat:@"share:%@", gShareLab.window ? @"lab" : (shareBtn.window ? [NSString stringWithFormat:@"btn in %@", NSStringFromClass(shareBtn.superview.class)] : @"-")] atIndex:0];
       if (gShareLab.window) { @try { StyleShareBanner(gShareLab); } @catch (__unused id e) {} }
+      else if (shareBtn.window) { @try { StyleShareBanner(shareBtn); } @catch (__unused id e) {} }
       else for (UIWindow *win in wins) {
           if (win.hidden) continue;
           NSMutableArray *sq = [NSMutableArray arrayWithObject:win]; int sn = 0; BOOL found = NO;
           while (sq.count && sn++ < 6000 && !found) { UIView *v = sq.firstObject; [sq removeObjectAtIndex:0];
               if (v.hidden || [v isKindOfClass:[UICollectionViewCell class]] || [v isKindOfClass:[UITableViewCell class]]) continue;
+              if ([v isKindOfClass:[UIButton class]] && v.window && CGRectGetMinY([v convertRect:v.bounds toView:nil]) < 300) {
+                  UIButton *b = (UIButton *)v; NSString *bt = [b titleForState:UIControlStateNormal] ?: b.titleLabel.text ?: b.configuration.title;
+                  if ([bt isEqualToString:@"Share"]) { shareBtn = b; @try { StyleShareBanner(b); } @catch (__unused id e) {} found = YES; break; }
+              }
               if ([v isKindOfClass:[UILabel class]] && ([((UILabel *)v).text containsString:@"Share your name"] || [((UILabel *)v).attributedText.string containsString:@"Share your name"])) { @try { StyleShareBanner((UILabel *)v); } @catch (__unused id e) {} found = YES; break; }
               [sq addObjectsFromArray:v.subviews]; }
       }
