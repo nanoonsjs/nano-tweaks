@@ -927,7 +927,7 @@ static void StyleShareBanner(UIView *lab) {
         [xb addTarget:[M26ShareTap shared] action:@selector(close:) forControlEvents:UIControlEventTouchUpInside];
         [ov addSubview:xb];
         [w addSubview:ov];
-        ov.alpha = 0; [UIView animateWithDuration:0.25 animations:^{ ov.alpha = 1; }];
+        ov.alpha = 0;
     }
     if (w.subviews.lastObject != ov) [w bringSubviewToFront:ov];
     UIView *g = [ov viewWithTag:1];
@@ -991,8 +991,21 @@ static void StyleShareBanner(UIView *lab) {
     // under the name capsule
     UIView *np = nil;
     for (UIWindow *ww in w.windowScene.windows) { UIView *x = [ww viewWithTag:GLASS_TAG + 21]; if (x.window && !x.hidden && x != ov) { np = x; break; } }
-    // 2.2.21: right under the name (Camy ›)
+    // 2.2.21: right under the name (Camy ›). 2.2.22: not shown until the name is there (it sat over it, gray, when
+    // the chat had just opened), and kept up to date on its own while it's showing
     CGFloat y = np ? CGRectGetMaxY([np convertRect:np.bounds toView:w]) + 8 : CGRectGetMinY([root convertRect:root.bounds toView:w]) + 36;
+    if (!np && ov.alpha > 0 && ![objc_getAssociatedObject(ov, "m26shown") boolValue]) ov.alpha = 0;
+    if (np && ov.alpha < 1 && ![objc_getAssociatedObject(ov, "m26shown") boolValue]) { objc_setAssociatedObject(ov, "m26shown", @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC); [UIView animateWithDuration:0.25 animations:^{ ov.alpha = 1; }]; }
+    static BOOL looping;
+    if (!looping) {
+        looping = YES;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            looping = NO;
+            UIButton *b = gShareOrigBtn;
+            if (b.window && !gChatLeaving) { @try { StyleShareBanner(b); } @catch (__unused id e) {} }
+            else RemoveShareOverlay();
+        });
+    }
     CGRect of = CGRectIntegral(CGRectMake(side, y, W - side * 2, H));
     UIImageView *subChk = (UIImageView *)[ov viewWithTag:8];
     if ((!CGRectEqualToRect(ov.frame, of) || (subChk.image && subChk.frame.size.height < 1)) && CGAffineTransformIsIdentity(ov.transform)) {
