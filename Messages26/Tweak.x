@@ -1042,6 +1042,7 @@ static UIView *WinHit(UIWindow *self, SEL _cmd, CGPoint p, UIEvent *e) {
     }
     return origWinHit(self, _cmd, p, e);
 }
+static BOOL gStylingSpare;   // 2.2.23: styling Messages' spare message bar (see EntryLayout)
 static CGFloat gWantBottom = -1;   // 2.2.12: where the box's bottom was put (in the bar)
 static void StyleEntry(UIView *entry);
 // 2.2.12: the box was sometimes off by 20-35 points (a gap over the keyboard, or under its top): Messages / Liquid
@@ -1082,7 +1083,7 @@ static BOOL HostInside(UIView *self, SEL _cmd, CGPoint p, UIEvent *e) {
 static void StyleEntry(UIView *entry) {
     // 2.2.4: Messages also lays out a spare message bar that's in no window (full screen size): styling that one
     // threw the real one's numbers off (the text box was pushed 1000+ points down, off the screen)
-    if (!entry.window) return;
+    if (!entry.window && !gStylingSpare) return;
     UIView *field = FieldOf(entry);
     if (!field) { gDebug = [NSString stringWithFormat:@"entry=%@ no field", NSStringFromClass([entry class])]; return; }
     gEntry = entry; gField = field;
@@ -1180,7 +1181,8 @@ static void StyleEntry(UIView *entry) {
         // way back down (2.2.4's 300 limit left it floating mid-screen). Runaway values (1000+) still reset.
         // 2.2.11: a real move can be up to a screen (Liquid Glass sometimes parks the row near the top: 700 wasn't
         // enough and the box was left up there)
-        if (fabs(t1) > ew.bounds.size.height) t1 = fabs(t0) < ew.bounds.size.height ? t0 : 0;   // Messages can leave the box far off after a chat reopens: always pull it back
+        CGFloat lim = ew ? ew.bounds.size.height : entry.bounds.size.height;
+        if (fabs(t1) > lim) t1 = fabs(t0) < lim ? t0 : 0;   // Messages can leave the box far off after a chat reopens: always pull it back
         shift = t1;
         gKbTop = kbUp ? CGRectGetMaxY(ef) : 0;
         if (fabs(t1 - t0) > 0.5) field.transform = CGAffineTransformMakeTranslation(0, t1);
@@ -1561,9 +1563,23 @@ static UIView *EntryHit(UIView *self, SEL _cmd, CGPoint p, UIEvent *e) {
     return origEntryHit(self, _cmd, p, e);
 }
 static void (*origEntryLayout)(id, SEL);
+// 2.2.23: Messages keeps a spare, full-screen message bar outside any window, and while a chat opens (or you tap a
+// message) it shows a live copy of THAT one at the bottom: it was never styled, so the old iOS 16 bar showed. It's
+// styled too now, without touching anything the real bar uses.
+static void StyleSpare(UIView *entry) {
+    __strong UIView *sE = gEntry, *sF = gField, *sS = gStrip, *sP = gPhotoBtn, *sA = gAppsBtn; __strong UICollectionView *sC = gStripCV;
+    NSArray *sR = [gRowCtls allObjects]; CGFloat sW = gWantBottom, sK = gKbTop; NSString *sD = gRowDebug, *sG = gDebug;
+    gStylingSpare = YES;
+    @try { StyleEntry(entry); } @catch (__unused id e) {}
+    gStylingSpare = NO;
+    gEntry = sE; gField = sF; gStrip = sS; gPhotoBtn = sP; gAppsBtn = sA; gStripCV = sC;
+    if (gRowCtls) { [gRowCtls removeAllObjects]; for (id o in sR) [gRowCtls addObject:o]; }
+    gWantBottom = sW; gKbTop = sK; gRowDebug = sD; gDebug = sG;
+}
 static void EntryLayout(UIView *self, SEL _cmd) {
     origEntryLayout(self, _cmd);
     if (!gOn && ![self viewWithTag:PLUS_TAG]) return;
+    if (!self.window) { if (self.bounds.size.height > 400 && gBarOn) StyleSpare(self); return; }
     @try { StyleEntry(self); } @catch (__unused id e) {}
     if (self.window) QueueSettle(self);
     @try { RecAttach(self); } @catch (__unused id e) {}
