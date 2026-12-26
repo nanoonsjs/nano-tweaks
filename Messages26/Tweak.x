@@ -1054,14 +1054,11 @@ static void SettleEntry(UIView *entry) {
     if (!entry.window || !field.window || gEntry != entry || gWantBottom < -100 || ![field isDescendantOfView:entry]) return;
     CGFloat d = gWantBottom - CGRectGetMaxY([field convertRect:field.bounds toView:entry]);
     if (fabs(d) < 1.5) return;
+    UIView *plus = [entry viewWithTag:PLUS_TAG];
+    if (plus && !CGAffineTransformIsIdentity(plus.transform)) return;   // the + is being held / bouncing
     @try { StyleEntry(entry); } @catch (__unused id e) {}
-    d = gWantBottom - CGRectGetMaxY([field convertRect:field.bounds toView:entry]);
-    if (fabs(d) < 1.5 || fabs(d) > 200) return;
-    // still off: everything in the row goes by the same amount
-    field.transform = CGAffineTransformTranslate(field.transform, 0, d);
-    for (UIView *v in [gRowCtls allObjects]) if ([v isDescendantOfView:entry]) v.transform = CGAffineTransformTranslate(v.transform, 0, d);
-    UIView *pill = [field.superview viewWithTag:PILL_TAG]; if (pill) pill.frame = CGRectOffset(pill.frame, 0, d);
-    UIView *plus = [entry viewWithTag:PLUS_TAG]; if (plus) plus.frame = CGRectOffset(plus.frame, 0, d);
+    // 2.3.2: no nudging on top of that any more: it fought Messages' own layout while typing (the bar jumped up and
+    // down with each letter) and while holding the + (the + jumped and the bar went away)
 }
 static BOOL gSettleQueued;
 static void QueueSettle(UIView *entry) {
