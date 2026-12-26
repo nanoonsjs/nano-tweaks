@@ -879,7 +879,30 @@ static void StyleEntry(UIView *entry) {
             [cs addObjectsFromArray:v.subviews]; }
         CGRect ef = [entry convertRect:entry.bounds toView:nil];
         BOOL kbUp = CGRectGetMaxY(ef) < ew.bounds.size.height - 120;   // the bar rides on the keyboard
-        CGFloat wantBottom = kbUp ? entry.bounds.size.height - (strip ? 10 : 4) : entry.bounds.size.height - 43;
+        CGFloat wantBottom = kbUp ? entry.bounds.size.height - (strip ? 10 : 4) : entry.bounds.size.height - 51;   // 2.2.7: a bit higher with the keyboard down
+        // 2.2.7: with the keyboard up, the keyboard (with its word suggestions while typing) is drawn from its own
+        // window and covered the bottom of the bar: the box sits just above where the keyboard really starts
+        if (kbUp) {
+            CGFloat kbTop = CGFLOAT_MAX;
+            NSMutableOrderedSet *kws = [NSMutableOrderedSet orderedSet];
+            if (ew.windowScene) [kws addObjectsFromArray:ew.windowScene.windows];
+            SEL allW2 = NSSelectorFromString(@"allWindowsIncludingInternalWindows:onlyVisibleWindows:");
+            if ([UIWindow respondsToSelector:allW2]) { @try { NSArray *aw = ((id (*)(id, SEL, BOOL, BOOL))objc_msgSend)([UIWindow class], allW2, YES, YES); if ([aw isKindOfClass:[NSArray class]]) [kws addObjectsFromArray:aw]; } @catch (__unused id e) {} }
+            for (UIWindow *kw in kws) {
+                if (kw == ew || kw.hidden || ![NSStringFromClass(kw.class) containsString:@"Keyboard"]) continue;
+                NSMutableArray *kq = [NSMutableArray arrayWithObject:kw]; int kn = 0;
+                while (kq.count && kn++ < 300) { UIView *x = kq.firstObject; [kq removeObjectAtIndex:0];
+                    if (x.hidden || x.alpha < 0.05) continue;
+                    CGRect xr = [x convertRect:x.bounds toView:nil];
+                    if (x != kw && xr.size.width >= kw.bounds.size.width * 0.9 && xr.size.height > 100 && xr.size.height < kw.bounds.size.height * 0.7) { kbTop = MIN(kbTop, CGRectGetMinY(xr)); continue; }
+                    [kq addObjectsFromArray:x.subviews]; }
+            }
+            if (kbTop < CGFLOAT_MAX) {
+                CGFloat inEntry = [ew convertPoint:CGPointMake(0, kbTop) toView:entry].y;
+                // never above the bar's own top edge (taps there wouldn't reach the box / send button)
+                if (inEntry < wantBottom + 4) wantBottom = MAX(field.bounds.size.height + 2, inEntry - 6);
+            }
+        }
         // 2.2.6: worked out from where the box sits WITHOUT our move (its center ignores transforms), not added onto
         // the last move: during the keyboard animation the old way kept adding up (355, 674...) and the box vanished
         CGFloat t0 = field.transform.ty;
