@@ -840,6 +840,43 @@ static void KBVLayout(UIView *self, SEL _cmd) { origKBVLayout(self, _cmd); HideA
 static void (*origKBVMove)(UIView *, SEL);
 static void KBVMove(UIView *self, SEL _cmd) { origKBVMove(self, _cmd); HideAccBackdrop(self); }
 
+static CGFloat gWantBottom = -1;   // 2.2.12: where the box's bottom was put (in the bar)
+static void StyleEntry(UIView *entry);
+// 2.2.12: the box was sometimes off by 20-35 points (a gap over the keyboard, or under its top): Messages / Liquid
+// Glass finish laying the row out after the bar does. Checked again once things settle and put right.
+static void SettleEntry(UIView *entry) {
+    UIView *field = gField;
+    if (!entry.window || !field.window || gEntry != entry || gWantBottom < -100 || ![field isDescendantOfView:entry]) return;
+    CGFloat d = gWantBottom - CGRectGetMaxY([field convertRect:field.bounds toView:entry]);
+    if (fabs(d) < 1.5) return;
+    @try { StyleEntry(entry); } @catch (__unused id e) {}
+    d = gWantBottom - CGRectGetMaxY([field convertRect:field.bounds toView:entry]);
+    if (fabs(d) < 1.5 || fabs(d) > 200) return;
+    // still off: everything in the row goes by the same amount
+    field.transform = CGAffineTransformTranslate(field.transform, 0, d);
+    for (UIView *v in [gRowCtls allObjects]) if ([v isDescendantOfView:entry]) v.transform = CGAffineTransformTranslate(v.transform, 0, d);
+    UIView *pill = [field.superview viewWithTag:PILL_TAG]; if (pill) pill.frame = CGRectOffset(pill.frame, 0, d);
+    UIView *plus = [entry viewWithTag:PLUS_TAG]; if (plus) plus.frame = CGRectOffset(plus.frame, 0, d);
+}
+static BOOL gSettleQueued;
+static void QueueSettle(UIView *entry) {
+    if (gSettleQueued) return; gSettleQueued = YES;
+    __weak UIView *we = entry;
+    dispatch_async(dispatch_get_main_queue(), ^{ gSettleQueued = NO; SettleEntry(we); });
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.15 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ SettleEntry(we); });
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ SettleEntry(we); });
+}
+// 2.2.12: the box / + can sit a little above the bar's top edge: taps there still reach them
+static BOOL (*origHostInside)(UIView *, SEL, CGPoint, UIEvent *);
+static BOOL HostInside(UIView *self, SEL _cmd, CGPoint p, UIEvent *e) {
+    if (origHostInside(self, _cmd, p, e)) return YES;
+    UIView *en = gEntry;
+    if (!gBarOn || !en.window || en.window != self.window || ![en isDescendantOfView:self]) return NO;
+    UIView *pill = [gField.superview viewWithTag:PILL_TAG], *plus = [en viewWithTag:PLUS_TAG];
+    if (pill && !pill.hidden && CGRectContainsPoint([pill convertRect:pill.bounds toView:self], p)) return YES;
+    if (plus && !plus.hidden && CGRectContainsPoint(CGRectInset([plus convertRect:plus.bounds toView:self], -4, -4), p)) return YES;
+    return NO;
+}
 static void StyleEntry(UIView *entry) {
     // 2.2.4: Messages also lays out a spare message bar that's in no window (full screen size): styling that one
     // threw the real one's numbers off (the text box was pushed 1000+ points down, off the screen)
@@ -925,7 +962,9 @@ static void StyleEntry(UIView *entry) {
                 CGFloat inEntry = [ew convertPoint:CGPointMake(0, kbTop) toView:entry].y;
                 // the box's glass reaches 6 below the text: it stays a clear 8 above the keyboard
                 // never above the bar's own top edge (taps there wouldn't reach the box / send button)
-                if (inEntry - 14 < wantBottom) wantBottom = MAX(field.bounds.size.height + 2, inEntry - 14);
+                // 2.2.12: it may rise above the bar's own top (the bar is only 44 tall while typing): taps there are
+                // passed to it by the host hook below
+                if (inEntry - 14 < wantBottom) wantBottom = MAX(field.bounds.size.height - 60, inEntry - 14);
             }
         }
         // 2.2.6: worked out from where the box sits WITHOUT our move (its center ignores transforms), not added onto
@@ -933,6 +972,8 @@ static void StyleEntry(UIView *entry) {
         CGFloat t0 = field.transform.ty;
         CGFloat baseMaxY = field.superview ? [field.superview convertPoint:CGPointMake(field.center.x, field.center.y + field.bounds.size.height / 2) toView:entry].y : CGRectGetMaxY(ffNow) - t0;
         CGFloat t1 = wantBottom - baseMaxY;
+        gWantBottom = wantBottom;
+        if (wantBottom < field.bounds.size.height + 2) { if (entry.clipsToBounds) entry.clipsToBounds = NO; if (entry.superview.clipsToBounds) entry.superview.clipsToBounds = NO; }
         // 2.2.5: Liquid Glass lifts the message row ~270 points: the correction has to be allowed to bring it all the
         // way back down (2.2.4's 300 limit left it floating mid-screen). Runaway values (1000+) still reset.
         // 2.2.11: a real move can be up to a screen (Liquid Glass sometimes parks the row near the top: 700 wasn't
@@ -1189,7 +1230,9 @@ static void StyleEntry(UIView *entry) {
               NSString *xn = NSStringFromClass(x.class);
               BOOL paints = [x isKindOfClass:[UIVisualEffectView class]] || (x.backgroundColor && CGColorGetAlpha(x.backgroundColor.CGColor) > 0.02) || x.layer.contents || [xn containsString:@"Backdrop"] || [xn containsString:@"Effect"];
               NSInteger nl = 0; for (CALayer *ly in x.layer.sublayers) if (![ly.delegate isKindOfClass:[UIView class]] && !ly.hidden) nl++;
-              if (paints || nl) [hits addObject:[NSString stringWithFormat:@"%@%@ %.0f@%.0f%@", [xn substringToIndex:MIN((NSUInteger)20, xn.length)], paints ? @"!" : @"", xr.size.height, CGRectGetMinY(xr), nl ? [NSString stringWithFormat:@" L%ld", (long)nl] : @""]];
+              NSString *bg = @"";
+              if (x.backgroundColor) { CGFloat cr = 0, cg = 0, cb = 0, ca = 0; [x.backgroundColor getRed:&cr green:&cg blue:&cb alpha:&ca]; if (ca > 0.02) bg = [NSString stringWithFormat:@" #%02X%02X%02X/%.1f", (int)(cr * 255), (int)(cg * 255), (int)(cb * 255), ca]; }
+              if (paints || nl) [hits addObject:[NSString stringWithFormat:@"%@%@ %.0f@%.0f%@%@", [xn substringToIndex:MIN((NSUInteger)20, xn.length)], paints ? @"!" : @"", xr.size.height, CGRectGetMinY(xr), nl ? [NSString stringWithFormat:@" L%ld", (long)nl] : @"", bg]];
               [pq addObjectsFromArray:x.subviews]; }
           NSString *wn2 = NSStringFromClass(win.class);
           [probe addObject:[NSString stringWithFormat:@"[%@ y%.0f] %@", [wn2 substringToIndex:MIN((NSUInteger)8, wn2.length)], pt.y, hits.count ? [hits componentsJoinedByString:@" > "] : @"-"]];
@@ -1224,7 +1267,9 @@ static void StyleEntry(UIView *entry) {
         [entry addSubview:plus];
     }
     plus.tintColor = Ink(entry);
-    plus.hidden = !gMenuOn && !gPhotoBtn;
+    // 2.2.12: Messages put the bar away below the screen (tapping a message): the + goes with it
+    BOOL barAway = CGRectGetMinY([entry convertRect:entry.bounds toView:nil]) >= entry.window.bounds.size.height - 2;
+    plus.hidden = (!gMenuOn && !gPhotoBtn) || barAway;
     if (!CGRectEqualToRect(plus.frame, plusF) && CGAffineTransformIsIdentity(plus.transform)) plus.frame = plusF;
     UIView *g = [plus viewWithTag:GLASS_TAG];
     g.frame = plus.bounds; g.layer.cornerRadius = D / 2;
@@ -1277,6 +1322,7 @@ static void EntryLayout(UIView *self, SEL _cmd) {
     origEntryLayout(self, _cmd);
     if (!gOn && ![self viewWithTag:PLUS_TAG]) return;
     @try { StyleEntry(self); } @catch (__unused id e) {}
+    if (self.window) QueueSettle(self);
     @try { RecAttach(self); } @catch (__unused id e) {}
 }
 
@@ -6267,6 +6313,8 @@ static void MsgAuthCancel(CFNotificationCenterRef c, void *o, CFNotificationName
           if (KBV) { MSHookMessageEx(KBV, @selector(layoutSubviews), (IMP)KBVLayout, (IMP *)&origKBVLayout);
                      MSHookMessageEx(KBV, @selector(didMoveToWindow), (IMP)KBVMove, (IMP *)&origKBVMove);
                      MSHookMessageEx(KBV, @selector(setHidden:), (IMP)KBVSetHidden, (IMP *)&origKBVSetHidden); } }
+        { Class HV = NSClassFromString(@"UIInputSetHostView");
+          if (HV) MSHookMessageEx(HV, @selector(pointInside:withEvent:), (IMP)HostInside, (IMP *)&origHostInside); }
         { Class HI = NSClassFromString(@"UIInputWindowControllerHostingItem");
           if (HI && [HI instancesRespondToSelector:@selector(updateVisibilityConstraintsForPlacement:)]) MSHookMessageEx(HI, @selector(updateVisibilityConstraintsForPlacement:), (IMP)HostVis, (IMP *)&origHostVis); }
         { Class CC2 = NSClassFromString(@"CKChatController");
