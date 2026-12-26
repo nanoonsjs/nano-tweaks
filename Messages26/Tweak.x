@@ -811,6 +811,21 @@ static void RimFit(UIView *v, BOOL dark) {
     [CATransaction commit];
     NGApply(v);   // 1.4: with LiquidAss, the same liquid glass as MusicPill
 }
+// 2.2.5: the gray strip behind the + and the iMessage box is the keyboard's own blur behind the message bar
+// (UIKBVisualEffectView in the bar's UIInputSetHostView). Hidden every time it lays out, so it can't come back.
+// Only the short one behind Messages' bar: the keyboard's own background is never touched.
+static void HideAccBackdrop(UIView *v) {
+    if (!gBarOn || !gEntry || v.bounds.size.height > 200) return;
+    UIView *host = nil;
+    for (UIView *p = v.superview; p; p = p.superview) if ([NSStringFromClass(p.class) isEqualToString:@"UIInputSetHostView"]) { host = p; break; }
+    if (!host || ![gEntry isDescendantOfView:host]) return;
+    if (!v.layer.hidden) v.layer.hidden = YES;
+}
+static void (*origKBVLayout)(UIView *, SEL);
+static void KBVLayout(UIView *self, SEL _cmd) { origKBVLayout(self, _cmd); HideAccBackdrop(self); }
+static void (*origKBVMove)(UIView *, SEL);
+static void KBVMove(UIView *self, SEL _cmd) { origKBVMove(self, _cmd); HideAccBackdrop(self); }
+
 static void StyleEntry(UIView *entry) {
     // 2.2.4: Messages also lays out a spare message bar that's in no window (full screen size): styling that one
     // threw the real one's numbers off (the text box was pushed 1000+ points down, off the screen)
@@ -863,7 +878,9 @@ static void StyleEntry(UIView *entry) {
         BOOL kbUp = CGRectGetMaxY(ef) < ew.bounds.size.height - 120;   // the bar rides on the keyboard
         CGFloat wantBottom = kbUp ? entry.bounds.size.height - (strip ? 10 : 4) : entry.bounds.size.height - 43;
         CGFloat t0 = field.transform.ty, t1 = t0 + (wantBottom - CGRectGetMaxY(ffNow));
-        if (fabs(t1) > 300) t1 = 0;   // 2.2.4: never more than a bar's height or so (it ran away to 1059)   // Messages can leave the box far off after a chat reopens: always pull it back
+        // 2.2.5: Liquid Glass lifts the message row ~270 points: the correction has to be allowed to bring it all the
+        // way back down (2.2.4's 300 limit left it floating mid-screen). Runaway values (1000+) still reset.
+        if (fabs(t1) > 700) t1 = 0;   // Messages can leave the box far off after a chat reopens: always pull it back
         shift = t1;
         gKbTop = kbUp ? CGRectGetMaxY(ef) : 0;
         if (fabs(t1 - t0) > 0.5) field.transform = CGAffineTransformMakeTranslation(0, t1);
@@ -6125,6 +6142,9 @@ static void MsgAuthCancel(CFNotificationCenterRef c, void *o, CFNotificationName
         }
         MSHookMessageEx([UITextView class], @selector(setTextContainerInset:), (IMP)TVInset, (IMP *)&origTVInset);
         @try { HookThemes(); } @catch (__unused id ex) {}
+        { Class KBV = NSClassFromString(@"UIKBVisualEffectView");
+          if (KBV) { MSHookMessageEx(KBV, @selector(layoutSubviews), (IMP)KBVLayout, (IMP *)&origKBVLayout);
+                     MSHookMessageEx(KBV, @selector(didMoveToWindow), (IMP)KBVMove, (IMP *)&origKBVMove); } }
         { Class CC2 = NSClassFromString(@"CKChatController");
           if (CC2) { MSHookMessageEx(CC2, @selector(viewWillDisappear:), (IMP)ChatWillDis, (IMP *)&origChatWillDis);
                      MSHookMessageEx(CC2, @selector(viewWillAppear:), (IMP)ChatWillApp, (IMP *)&origChatWillApp); } }
