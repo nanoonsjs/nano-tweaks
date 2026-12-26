@@ -1176,6 +1176,13 @@ static void StyleEntry(UIView *entry) {
     static CFTimeInterval lastSweep;
     // 2.2.3: only for the message bar that's really on screen (Messages lays out a spare one that isn't in any
     // window: the sweep ran on that one and looked in the wrong place)
+    // 2.2.14: Messages slides the bar off the screen (tapping a message): whatever it leaves drawn across the
+    // bottom (a picture of the old bar / keyboard, gray) is hidden for as long as the bar is away, and comes
+    // back the moment the bar does
+    BOOL awayNow = entry.window && CGRectGetMinY([entry convertRect:entry.bounds toView:nil]) >= entry.window.bounds.size.height - 2;
+    static BOOL lastAway; static NSHashTable *awayHidden; if (!awayHidden) awayHidden = [NSHashTable weakObjectsHashTable];
+    if (awayNow != lastAway) { lastAway = awayNow; lastSweep = 0; }
+    if (!awayNow && awayHidden.count) { for (UIView *v in [awayHidden allObjects]) v.layer.hidden = NO; [awayHidden removeAllObjects]; }
     if (entry.window && CACurrentMediaTime() - lastSweep > 0.4) { lastSweep = CACurrentMediaTime();
       NSMutableArray *band = [NSMutableArray array];   // 2.2: what's drawn down there (debug "band:")
       UIView *plusV = [entry viewWithTag:PLUS_TAG], *pillV = [entry viewWithTag:PILL_TAG];
@@ -1218,6 +1225,12 @@ static void StyleEntry(UIView *entry) {
                     if (band.count < 14) [band addObject:[NSString stringWithFormat:@"x%@ %.0f@%.0f", [vn substringToIndex:MIN((NSUInteger)16, vn.length)], r.size.height, CGRectGetMinY(r)]];
                     M26Kill(v); [bandHidden addObject:v]; continue; } }
               BOOL holds = [field isDescendantOfView:v] || (plusV && [plusV isDescendantOfView:v]) || (pillV && [pillV isDescendantOfView:v]);
+              if (awayNow && v != win && r.size.width >= SW * 0.9 && CGRectGetMinY(r) >= SH - 240 && CGRectGetMinY(r) < SH - 10 && ![field isDescendantOfView:v]) {
+                  NSString *an = NSStringFromClass(v.class);
+                  if (band.count < 14) [band addObject:[NSString stringWithFormat:@"~%@ %.0f@%.0f", [an substringToIndex:MIN((NSUInteger)22, an.length)], r.size.height, CGRectGetMinY(r)]];
+                  if (!v.layer.hidden) { v.layer.hidden = YES; [awayHidden addObject:v]; }
+                  continue;
+              }
               BOOL strip = r.size.width >= SW * 0.9 && (CGRectGetMinY(r) >= top || CGRectGetMinY(r) >= SH - 240) && CGRectGetMaxY(r) >= SH - 40 && CGRectGetMinY(r) < SH - 10 && r.size.height < 260 && r.size.height > 20 && v != win;
               if (strip) {
                   NSString *cn = NSStringFromClass([v class]);
@@ -1252,11 +1265,11 @@ static void StyleEntry(UIView *entry) {
       }
       // 2.2.13: the share-your-name banner at the top
       for (UIWindow *win in wins) {
-          if (win.hidden || win == entry.window) continue;
+          if (win.hidden) continue;
           NSMutableArray *sq = [NSMutableArray arrayWithObject:win]; int sn = 0; BOOL found = NO;
-          while (sq.count && sn++ < 2500 && !found) { UIView *v = sq.firstObject; [sq removeObjectAtIndex:0];
-              if (v.hidden || ([v isKindOfClass:[UIScrollView class]] && v.bounds.size.height > 300)) continue;
-              if ([v isKindOfClass:[UILabel class]] && [((UILabel *)v).text hasPrefix:@"Share your name"]) { @try { StyleShareBanner((UILabel *)v); } @catch (__unused id e) {} found = YES; break; }
+          while (sq.count && sn++ < 6000 && !found) { UIView *v = sq.firstObject; [sq removeObjectAtIndex:0];
+              if (v.hidden || [v isKindOfClass:[UICollectionViewCell class]] || [v isKindOfClass:[UITableViewCell class]]) continue;
+              if ([v isKindOfClass:[UILabel class]] && ([((UILabel *)v).text containsString:@"Share your name"] || [((UILabel *)v).attributedText.string containsString:@"Share your name"])) { @try { StyleShareBanner((UILabel *)v); } @catch (__unused id e) {} found = YES; break; }
               [sq addObjectsFromArray:v.subviews]; }
       }
       // 2.2.2: where the bar itself is (each view holding it, in its window) and which windows were looked at
@@ -1303,9 +1316,10 @@ static void StyleEntry(UIView *entry) {
               NSInteger nl = 0; for (CALayer *ly in x.layer.sublayers) if (![ly.delegate isKindOfClass:[UIView class]] && !ly.hidden) nl++;
               NSString *bg = @"";
               if (x.backgroundColor) { CGFloat cr = 0, cg = 0, cb = 0, ca = 0; [x.backgroundColor getRed:&cr green:&cg blue:&cb alpha:&ca]; if (ca > 0.02) bg = [NSString stringWithFormat:@" #%02X%02X%02X/%.1f", (int)(cr * 255), (int)(cg * 255), (int)(cb * 255), ca]; }
-              if (paints || nl) [hits addObject:[NSString stringWithFormat:@"%@%@ %.0f@%.0f%@%@", [xn substringToIndex:MIN((NSUInteger)20, xn.length)], paints ? @"!" : @"", xr.size.height, CGRectGetMinY(xr), nl ? [NSString stringWithFormat:@" L%ld", (long)nl] : @"", bg]];
+              if (YES) [hits addObject:[NSString stringWithFormat:@"%@%@ %.0f@%.0f%@%@", [xn substringToIndex:MIN((NSUInteger)20, xn.length)], paints ? @"!" : @"", xr.size.height, CGRectGetMinY(xr), nl ? [NSString stringWithFormat:@" L%ld", (long)nl] : @"", bg]];
               [pq addObjectsFromArray:x.subviews]; }
           NSString *wn2 = NSStringFromClass(win.class);
+          if (hits.count > 6) [hits removeObjectsInRange:NSMakeRange(0, hits.count - 6)];
           [probe addObject:[NSString stringWithFormat:@"[%@ y%.0f] %@", [wn2 substringToIndex:MIN((NSUInteger)8, wn2.length)], pt.y, hits.count ? [hits componentsJoinedByString:@" > "] : @"-"]];
           }
       }
