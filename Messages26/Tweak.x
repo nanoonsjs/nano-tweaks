@@ -992,7 +992,7 @@ static void StyleShareBanner(UIView *lab) {
     UIView *np = nil;
     for (UIWindow *ww in w.windowScene.windows) { UIView *x = [ww viewWithTag:GLASS_TAG + 21]; if (x.window && !x.hidden && x != ov) { np = x; break; } }
     // 2.2.21: right under the name (Camy ›)
-    CGFloat y = np ? CGRectGetMaxY([np convertRect:np.bounds toView:w]) + 8 : CGRectGetMinY([root convertRect:root.bounds toView:w]) + 14;
+    CGFloat y = np ? CGRectGetMaxY([np convertRect:np.bounds toView:w]) + 8 : CGRectGetMinY([root convertRect:root.bounds toView:w]) + 36;
     CGRect of = CGRectIntegral(CGRectMake(side, y, W - side * 2, H));
     UIImageView *subChk = (UIImageView *)[ov viewWithTag:8];
     if ((!CGRectEqualToRect(ov.frame, of) || (subChk.image && subChk.frame.size.height < 1)) && CGAffineTransformIsIdentity(ov.transform)) {
