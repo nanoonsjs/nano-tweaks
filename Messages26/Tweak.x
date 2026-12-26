@@ -278,6 +278,7 @@ static NSArray *gAppsCache;
 static NSString *gTextDebug = @"-";
 static __weak UIView *gField;
 static NSString *gRowDebug = @"-";
+static BOOL gStylingSpare;   // 2.2.23: styling Messages' spare message bar (see EntryLayout)
 static NSHashTable *gRowCtls;   // mic / send, moved down with the text box
 static CGFloat gKbTop = 0;   // top of the keyboard on screen (0 = no keyboard)
 static BOOL gRowOut = NO;    // our row sits below the bar's own edge   // the last app list seen (names + icons)
@@ -809,7 +810,9 @@ static void RimFit(UIView *v, BOOL dark) {
     rim.frame = v.bounds;
     ((CAShapeLayer *)rim.mask).path = [UIBezierPath bezierPathWithRoundedRect:CGRectInset(v.bounds, 0.6, 0.6) cornerRadius:MAX(0, r - 0.6)].CGPath;
     [CATransaction commit];
-    NGApply(v);   // 1.4: with LiquidAss, the same liquid glass as MusicPill
+    // 2.3.1: not on the spare bar: Messages shows a live copy of it while a chat opens, and a copy can't show
+    // liquid glass (it came out as a bare + and an empty outline). It keeps the solid dark look instead.
+    if (!gStylingSpare) NGApply(v);   // 1.4: with LiquidAss, the same liquid glass as MusicPill
 }
 // 2.2.5: the gray strip behind the + and the iMessage box is the keyboard's own blur behind the message bar
 // (UIKBVisualEffectView in the bar's UIInputSetHostView). Hidden every time it lays out, so it can't come back.
@@ -1042,7 +1045,6 @@ static UIView *WinHit(UIWindow *self, SEL _cmd, CGPoint p, UIEvent *e) {
     }
     return origWinHit(self, _cmd, p, e);
 }
-static BOOL gStylingSpare;   // 2.2.23: styling Messages' spare message bar (see EntryLayout)
 static CGFloat gWantBottom = -1;   // 2.2.12: where the box's bottom was put (in the bar)
 static void StyleEntry(UIView *entry);
 // 2.2.12: the box was sometimes off by 20-35 points (a gap over the keyboard, or under its top): Messages / Liquid
@@ -1493,7 +1495,7 @@ static void StyleEntry(UIView *entry) {
     pill.backgroundColor = dark ? [UIColor colorWithRed:0.115 green:0.115 blue:0.12 alpha:0.97] : [UIColor colorWithWhite:0.97 alpha:0.97];
     pill.layer.shadowColor = UIColor.blackColor.CGColor; pill.layer.shadowOpacity = dark ? 0.35 : 0.12; pill.layer.shadowRadius = 14; pill.layer.shadowOffset = CGSizeMake(0, 6);
     // 2.2.11: with a liquid glass tweak the box and the + are its glass (the flat gray drew over it)
-    if (NGOn()) { pill.backgroundColor = UIColor.clearColor; pill.layer.shadowOpacity = 0; NGApply(pill); }
+    if (NGOn() && !gStylingSpare) { pill.backgroundColor = UIColor.clearColor; pill.layer.shadowOpacity = 0; NGApply(pill); }
     UIButton *plus = (UIButton *)[entry viewWithTag:PLUS_TAG];
     if (!plus) {
         plus = [UIButton buttonWithType:UIButtonTypeCustom];
@@ -1520,7 +1522,7 @@ static void StyleEntry(UIView *entry) {
     g.frame = plus.bounds; g.layer.cornerRadius = D / 2;
     g.backgroundColor = pill.backgroundColor; g.layer.borderWidth = 0;
     g.layer.shadowColor = UIColor.blackColor.CGColor; g.layer.shadowOpacity = pill.layer.shadowOpacity; g.layer.shadowRadius = 14; g.layer.shadowOffset = CGSizeMake(0, 6);
-    if (NGOn()) NGApply(g);
+    if (NGOn() && !gStylingSpare) NGApply(g);
     if (!CGSizeEqualToSize([objc_getAssociatedObject(g, "m26rim") CGSizeValue], g.bounds.size)) { objc_setAssociatedObject(g, "m26rim", [NSValue valueWithCGSize:g.bounds.size], OBJC_ASSOCIATION_RETAIN_NONATOMIC); RimFit(g, dark); }
     [plus bringSubviewToFront:plus.imageView];
     if (entry.subviews.lastObject != plus) [entry bringSubviewToFront:plus];
@@ -2203,6 +2205,11 @@ static void NameOverlay(UINavigationBar *nb, BOOL show) {
     if (!pill) {
         UIVisualEffectView *gv = GlassView(nb);
         gv.tag = NAMEPILL_TAG; gv.userInteractionEnabled = NO;   // taps go through to Messages (opens the contact page)
+        // 2.3.1: the liquid glass tweak's glass, always: the shared check sometimes decided "theirs" and turned it
+        // back into the plain dark capsule (after going back and forth)
+        gv.accessibilityIdentifier = @"ng.skip";
+        UIView *lg = NGOn() ? NGMake(CGRectMake(0, 0, 100, 30)) : nil;
+        if (lg) { lg.tag = 7; lg.layer.zPosition = -100; gv.contentView.backgroundColor = UIColor.clearColor; [gv.contentView insertSubview:lg atIndex:0]; }
         t = [UILabel new]; t.tag = 1; t.font = [UIFont systemFontOfSize:15 weight:UIFontWeightBold];
         chev = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"chevron.right" withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:10 weight:UIImageSymbolWeightBold]]];
         chev.tag = 2;
@@ -2240,7 +2247,9 @@ static void NameOverlay(UINavigationBar *nb, BOOL show) {
     else cy = CGRectGetMidY([lab convertRect:lab.bounds toView:nb]);
     CGRect pf = CGRectIntegral(CGRectMake(W / 2 - w / 2, cy - h / 2, w, h));
     if (!CGRectEqualToRect(pill.frame, pf)) {
-        pill.frame = pf; pill.layer.cornerRadius = h / 2; RimFit(pill, dark);
+        pill.frame = pf; pill.layer.cornerRadius = h / 2;
+        UIView *nlg = [((UIVisualEffectView *)pill).contentView viewWithTag:7];
+        if (nlg) { NGFit(nlg, pill.bounds, h / 2); NGStyle(nlg, gNGFrost, !dark); } else RimFit(pill, dark);
         t.frame = CGRectMake(pad, 0, tw, h);
         chev.frame = CGRectMake(pad + tw + 4, (h - 12) / 2, 7, 12);
         chev.contentMode = UIViewContentModeScaleAspectFit;
