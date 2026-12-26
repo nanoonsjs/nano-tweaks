@@ -1140,7 +1140,27 @@ static void StyleEntry(UIView *entry) {
               }
               [hq addObjectsFromArray:x.subviews]; }
       }
-      gBandDebug = [NSString stringWithFormat:@"%@\n top=%.0f bar: %@\n wins: %@\n rk: %@", band.count ? [band componentsJoinedByString:@", "] : @"-", top, [chain componentsJoinedByString:@" < "], [wn componentsJoinedByString:@", "], rk.count ? [rk componentsJoinedByString:@", "] : @"-"]; }
+      // 2.2.9: what's actually drawn at the bottom-left corner (where only the strip is): every visible view that
+      // covers that point, in each window, front to back, with what it paints
+      NSMutableArray *probe = [NSMutableArray array];
+      for (UIWindow *win in wins) {
+          if (win.hidden) continue;
+          CGPoint pt = CGPointMake(8, win.bounds.size.height - 12);
+          NSMutableArray *hits = [NSMutableArray array];
+          NSMutableArray *pq = [NSMutableArray arrayWithObject:win]; int pn = 0;
+          while (pq.count && pn++ < 4000) { UIView *x = pq.firstObject; [pq removeObjectAtIndex:0];
+              if (x.hidden || x.layer.hidden || x.alpha < 0.02) continue;
+              CGRect xr = [x convertRect:x.bounds toView:nil];
+              if (!CGRectContainsPoint(xr, pt)) continue;
+              NSString *xn = NSStringFromClass(x.class);
+              BOOL paints = [x isKindOfClass:[UIVisualEffectView class]] || (x.backgroundColor && CGColorGetAlpha(x.backgroundColor.CGColor) > 0.02) || x.layer.contents || [xn containsString:@"Backdrop"] || [xn containsString:@"Effect"];
+              NSInteger nl = 0; for (CALayer *ly in x.layer.sublayers) if (![ly.delegate isKindOfClass:[UIView class]] && !ly.hidden) nl++;
+              if (paints || nl) [hits addObject:[NSString stringWithFormat:@"%@%@ %.0f@%.0f%@", [xn substringToIndex:MIN((NSUInteger)20, xn.length)], paints ? @"!" : @"", xr.size.height, CGRectGetMinY(xr), nl ? [NSString stringWithFormat:@" L%ld", (long)nl] : @""]];
+              [pq addObjectsFromArray:x.subviews]; }
+          NSString *wn2 = NSStringFromClass(win.class);
+          [probe addObject:[NSString stringWithFormat:@"[%@] %@", [wn2 substringToIndex:MIN((NSUInteger)8, wn2.length)], hits.count ? [hits componentsJoinedByString:@" > "] : @"-"]];
+      }
+      gBandDebug = [NSString stringWithFormat:@"%@\n top=%.0f bar: %@\n wins: %@\n rk: %@\n probe: %@", band.count ? [band componentsJoinedByString:@", "] : @"-", top, [chain componentsJoinedByString:@" < "], [wn componentsJoinedByString:@", "], rk.count ? [rk componentsJoinedByString:@", "] : @"-", [probe componentsJoinedByString:@"\n "]]; }
     if (entry.backgroundColor && CGColorGetAlpha(entry.backgroundColor.CGColor) > 0) entry.backgroundColor = UIColor.clearColor;
     for (UIView *p = entry.superview; p && ![p isKindOfClass:[UIWindow class]]; p = p.superview) {
         if (p.clipsToBounds && gRowOut) p.clipsToBounds = NO;
