@@ -61,7 +61,7 @@ static PGLGUniforms PGLGLensPreset(void) {
     u.glareDirectionOffset = -(float)M_PI / 4;
     return u;
 }
-static const double kLensSizeCoef = 0.86, kLensScaleCoef = 1.0;   // 3.8.2: shows 86% of what is under it = ~1.16x magnified
+static const double kLensSizeCoef = 0.78, kLensScaleCoef = 1.0;   // 3.8.2: shows 86% of what is under it = ~1.16x magnified
 
 #pragma mark - renderer (shared device + pipeline)
 
@@ -182,7 +182,11 @@ static const double kLensSizeCoef = 0.86, kLensScaleCoef = 1.0;   // 3.8.2: show
 }
 - (void)setupBufferW:(size_t)w h:(size_t)h {
     if (w < 1 || h < 1) return;
-    if (_pixels && CVPixelBufferGetWidth(_pixels) == w && CVPixelBufferGetHeight(_pixels) == h) return;
+    // 3.8.5: keep the buffer while the size is close (the stretch changes it every frame); capture scales to fit it
+    if (_pixels) {
+        double cw = CVPixelBufferGetWidth(_pixels), ch = CVPixelBufferGetHeight(_pixels);
+        if (fabs(cw - w) / cw < 0.15 && fabs(ch - h) / ch < 0.15) return;
+    }
     if (_cvTexture) { CFRelease(_cvTexture); _cvTexture = NULL; }
     if (_pixels) { CVPixelBufferRelease(_pixels); _pixels = NULL; }
     NSDictionary *attrs = @{ (id)kCVPixelBufferMetalCompatibilityKey: @YES, (id)kCVPixelBufferCGImageCompatibilityKey: @YES, (id)kCVPixelBufferIOSurfacePropertiesKey: @{} };
@@ -209,13 +213,12 @@ static const double kLensSizeCoef = 0.86, kLensScaleCoef = 1.0;   // 3.8.2: show
     CGContextRef ctx = CGBitmapContextCreate(CVPixelBufferGetBaseAddress(_pixels), w, h, 8, bpr, csp, kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little);
     CGColorSpaceRelease(csp);
     if (ctx) {
-        // the bar's own colour underneath (its glass doesn't render this way): the lens is solid, so the real icons
-        // under it don't show through next to their refracted copies
-        BOOL dark = self.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark;
-        CGContextSetFillColorWithColor(ctx, [UIColor colorWithWhite:dark ? 0.16 : 0.96 alpha:1].CGColor);
-        CGContextFillRect(ctx, CGRectMake(0, 0, w, h));
-        // no flip: the shader's uv runs bottom-up, so the unflipped (upside-down in memory) render is what it wants
-        CGContextScaleCTM(ctx, scale, scale);
+        // 3.8.5: clear: the lens is see-through (the real bar shows under it); the capture is only what it refracts
+        CGContextClearRect(ctx, CGRectMake(0, 0, w, h));
+        // no flip: the shader's uv runs bottom-up, so the unflipped (upside-down in memory) render is what it wants.
+        // scale so the captured rect fills the buffer exactly, whatever size it was made for (no offset copy)
+        (void)scale;
+        CGContextScaleCTM(ctx, w / MAX(1, cs.width), h / MAX(1, cs.height));
         CGContextTranslateCTM(ctx, -cap.origin.x, -cap.origin.y);
         UIView *hide = self.hideWhileCapturing ?: self;
         BOOL was = hide.layer.hidden; hide.layer.hidden = YES;
@@ -342,14 +345,13 @@ static const double kLensSizeCoef = 0.86, kLensScaleCoef = 1.0;   // 3.8.2: show
         _lastT = 0; _vel = 0;
         if (@available(iOS 15.0, *)) _link.preferredFrameRateRange = CAFrameRateRangeMake(80, 120, 120);
         [_link addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
-        void (^a)(void) = ^{ self->_resting.alpha = self->_glass ? 0 : 1; self->_glass.alpha = 1; if (along) along(); };
+        void (^a)(void) = ^{ self->_resting.alpha = self->_glass ? 0.45 : 1; self->_glass.alpha = 1; if (along) along(); };
         if (animated) [UIView animateWithDuration:0.4 delay:0 usingSpringWithDamping:0.7 initialSpringVelocity:0 options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction animations:a completion:nil];
         else a();
     } else {
         [_link invalidate]; _link = nil;
         [_pos removeAllObjects]; [_times removeAllObjects];
         _glass.frame = self.bounds;
-        _resting.alpha = 0;
         // 3.8.2: the glass shrinks with the lens (no oversized stale copy below it) and fades faster
         void (^a)(void) = ^{ if (along) along(); self->_glass.frame = self.bounds; self->_resting.alpha = 1; };
         // 3.8.4: the glass fades before the lens shrinks under it (no double icon), and is always removed after

@@ -2165,6 +2165,15 @@ static CGFloat CoverFrac(CGRect lens, CGRect item) {
     CGFloat f = MAX(0, MIN(1, ov / MAX(1, MIN(lens.size.width, item.size.width))));
     return f * f * (3 - 2 * f);   // smoothstep
 }
+// everything of a tab item except where the lens is (no double copy under the see-through lens)
+static void HoleMask(UIView *b, CGRect hole) {
+    CAShapeLayer *m = [b.layer.mask isKindOfClass:[CAShapeLayer class]] ? (CAShapeLayer *)b.layer.mask : nil;
+    if (!m) { m = [CAShapeLayer layer]; m.fillRule = kCAFillRuleEvenOdd; m.actions = @{ @"path": [NSNull null], @"frame": [NSNull null], @"bounds": [NSNull null], @"position": [NSNull null] }; b.layer.mask = m; }
+    m.frame = b.layer.bounds;
+    UIBezierPath *p = [UIBezierPath bezierPathWithRect:CGRectInset(b.bounds, -40, -40)];
+    [p appendPath:[UIBezierPath bezierPathWithRoundedRect:hole cornerRadius:MIN(hole.size.width, hole.size.height) / 2]];
+    m.path = p.CGPath;
+}
 // a blue copy of a tab item, same place and layout, shown only while the lens captures
 static UIView *BlueTwin(UIButton *b) {
     UIView *c = b.superview; NSString *ident = [b.accessibilityIdentifier stringByAppendingString:@"_blue"];
@@ -2178,7 +2187,7 @@ static UIView *BlueTwin(UIButton *b) {
         [c insertSubview:t aboveSubview:b];
     }
     t.layer.hidden = YES;
-    t.frame = b.frame;
+    t.transform = CGAffineTransformIdentity; t.frame = b.frame;
     UIImageView *i2 = [t viewWithTag:1]; UILabel *l2 = (UILabel *)[t viewWithTag:2];
     i2.image = iv.image; i2.frame = iv.frame; i2.tintColor = [UIColor systemBlueColor];
     if (l && l2) { l2.text = l.text; l2.font = l.font; l2.frame = l.frame; l2.textColor = [UIColor systemBlueColor]; l2.hidden = l.hidden; l2.alpha = l.alpha; }
@@ -2236,8 +2245,9 @@ static void TintItemFrac(UIButton *b, CGFloat t) {
     if (!lens || !bLib || !bCol || gTabSeg) return;
     CGPoint p = [g locationInView:c];
     UIButton *under = p.x < CGRectGetMaxX(bLib.frame) ? bLib : bCol;
-    CGFloat w = bLib.frame.size.width + 14, h = bLib.frame.size.height + 16;
-    CGFloat x0 = CGRectGetMinX(bLib.frame) - 7, x1 = CGRectGetMaxX(bCol.frame) + 7 - w;
+    // 3.8.5: bigger than the bar, like iOS 26
+    CGFloat w = bLib.frame.size.width + 26, h = bLib.frame.size.height + 30;
+    CGFloat x0 = CGRectGetMinX(bLib.frame) - 13, x1 = CGRectGetMaxX(bCol.frame) + 13 - w;
     CGFloat cy = CGRectGetMidY(bLib.frame);
     if (g.state == UIGestureRecognizerStateBegan || g.state == UIGestureRecognizerStateChanged) {
         CGRect r = CGRectMake(MAX(x0, MIN(x1, p.x - w / 2)), cy - h / 2, w, h);
@@ -2252,10 +2262,39 @@ static void TintItemFrac(UIButton *b, CGFloat t) {
             TintItem(bLib, NO); TintItem(bCol, NO);
             UIView *tl = BlueTwin(bLib), *tc = BlueTwin(bCol);
             __weak UIButton *wl = bLib, *wc = bCol; __weak UIView *wtl = tl, *wtc = tc;
+            // 3.8.5: the lens refracts only the blue tabs (everything else hidden for its capture) and is see-through;
+            // the real tabs get a hole where the lens is, so nothing shows twice
+            lens.captureRoot = c;
+            __weak UIView *wcont = c;
             lens.capturing = ^(BOOL on) {
-                UIButton *a = wl, *b2 = wc; UIView *x = wtl, *y = wtc; if (!a || !b2 || !x || !y) return;
-                a.layer.hidden = on; b2.layer.hidden = on; x.layer.hidden = !on; y.layer.hidden = !on;
+                UIView *cc = wcont, *x = wtl, *y = wtc; if (!cc || !x || !y) return;
+                static NSMutableArray *was; if (!was) was = [NSMutableArray array];
+                if (on) {
+                    [was removeAllObjects];
+                    for (UIView *v in cc.subviews) if (v != x && v != y && !v.layer.hidden) { v.layer.hidden = YES; [was addObject:v]; }
+                    x.layer.hidden = NO; y.layer.hidden = NO;
+                } else {
+                    for (UIView *v in was) v.layer.hidden = NO;
+                    [was removeAllObjects];
+                    x.layer.hidden = YES; y.layer.hidden = YES;
+                }
             };
+            lens.moved = ^(CGRect f) {
+                UIButton *a = wl, *b2 = wc; UIView *cc = wcont; if (!a || !b2 || !cc) return;
+                for (UIButton *bt in @[a, b2]) HoleMask(bt, [cc convertRect:CGRectInset(f, 3, 3) toView:bt]);
+            };
+            // the bar swells a little with the lens
+            UIView *pill = nil;
+            for (UIView *v in c.subviews) if ([v isKindOfClass:[PGGlass class]] && CGRectContainsPoint(v.frame, bLib.center)) { pill = v; break; }
+            if (pill) {
+                CGPoint P = CGPointMake(CGRectGetMidX(pill.frame), CGRectGetMidY(pill.frame)); CGFloat sc = 1.05;
+                [UIView animateWithDuration:0.4 delay:0 usingSpringWithDamping:0.7 initialSpringVelocity:0 options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction animations:^{
+                    for (UIView *v in @[pill, bLib, bCol, tl, tc]) {
+                        CGPoint q = v.center;   // frame-based center (transform is identity here)
+                        v.transform = CGAffineTransformMake(sc, 0, 0, sc, (q.x - P.x) * (sc - 1), (q.y - P.y) * (sc - 1));
+                    }
+                } completion:nil];
+            }
             lens.following = YES;
             [lens setLifted:YES animated:YES alongside:nil];
         }
@@ -2265,6 +2304,12 @@ static void TintItemFrac(UIButton *b, CGFloat t) {
     lens.following = NO; lens.moved = nil; lens.capturing = nil;
     for (UIView *v in c.subviews) if ([v.accessibilityIdentifier hasSuffix:@"_blue"]) v.layer.hidden = YES;
     bLib.layer.hidden = NO; bCol.layer.hidden = NO;
+    // the holes close as the glass fades; the bar settles back
+    __weak UIButton *wl2 = bLib, *wc2 = bCol;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.13 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ wl2.layer.mask = nil; wc2.layer.mask = nil; });
+    [UIView animateWithDuration:0.45 delay:0 usingSpringWithDamping:0.75 initialSpringVelocity:0 options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction animations:^{
+        for (UIView *v in c.subviews) if (!CGAffineTransformIsIdentity(v.transform) && ![v isKindOfClass:[PGLiquidLens class]]) v.transform = CGAffineTransformIdentity;
+    } completion:nil];
     TintItem(bLib, under == bLib); TintItem(bCol, under == bCol);
     [lens setLifted:NO animated:YES alongside:^{ lens.frame = to; [lens layoutIfNeeded]; }];
     [c sendSubviewToBack:lens]; for (UIView *v in c.subviews) if ([v isKindOfClass:[PGGlass class]]) [c sendSubviewToBack:v];
@@ -2378,7 +2423,7 @@ static void LayoutTab26(UITabBar *tb, BOOL animated) {
     PGLiquidLens *lens = nil;
     for (UIView *v in c.subviews) if ([v isKindOfClass:[PGLiquidLens class]]) lens = (PGLiquidLens *)v;
     if (!lens) { lens = [[PGLiquidLens alloc] initWithFrame:CGRectZero]; [c insertSubview:lens aboveSubview:pill]; }
-    if (lens.captureRoot != tb) lens.captureRoot = tb;
+    if (!lens.captureRoot) lens.captureRoot = c;
     hl.backgroundColor = hlc; shl.backgroundColor = hlc;
     UIButton *bLib = TabItem(c, @"tab_lib", @"photo.fill.on.rectangle.fill", @"Library", @selector(lib:));
     UIButton *bCol = TabItem(c, @"tab_col", @"rectangle.stack.fill", @"Collections", @selector(col:));
