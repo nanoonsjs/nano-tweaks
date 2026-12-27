@@ -2159,6 +2159,8 @@ static void TabScrolled(CGFloat run, BOOL atBottom) {
 }
 
 static void TintItem(UIButton *b, BOOL on);
+static void TintAny(UIButton *b, BOOL on);
+static UIView *BlueTwin(UIButton *b, BOOL plain);
 static UIColor *GIcon(void);
 static CGFloat CoverFrac(CGRect lens, CGRect item) {
     CGFloat ov = MIN(CGRectGetMaxX(lens), CGRectGetMaxX(item)) - MAX(CGRectGetMinX(lens), CGRectGetMinX(item));
@@ -2174,24 +2176,33 @@ static void HoleMask(UIView *b, CGRect hole) {
     [p appendPath:[UIBezierPath bezierPathWithRoundedRect:hole cornerRadius:MIN(hole.size.width, hole.size.height) / 2]];
     m.path = p.CGPath;
 }
-// a blue copy of a tab item, same place and layout, shown only while the lens captures
-static UIView *BlueTwin(UIButton *b) {
+// a coloured copy of a tab item (blue; or plain for Years / Months / All), same place and layout, shown only
+// while the lens captures
+static UIView *BlueTwin(UIButton *b, BOOL plain) {
     UIView *c = b.superview; NSString *ident = [b.accessibilityIdentifier stringByAppendingString:@"_blue"];
     UIView *t = nil;
     for (UIView *v in c.subviews) if ([v.accessibilityIdentifier isEqualToString:ident]) { t = v; break; }
     UIImageView *iv = [b viewWithTag:1]; UILabel *l = (UILabel *)[b viewWithTag:2];
+    if (!iv && !l) l = b.titleLabel;
+    UIColor *col = plain ? GIcon() : [UIColor systemBlueColor];
     if (!t) {
         t = [UIView new]; t.accessibilityIdentifier = ident; t.userInteractionEnabled = NO;
-        UIImageView *i2 = [UIImageView new]; i2.tag = 1; i2.contentMode = iv.contentMode; [t addSubview:i2];
-        if (l) { UILabel *l2 = [UILabel new]; l2.tag = 2; l2.textAlignment = l.textAlignment; [t addSubview:l2]; }
+        UIImageView *i2 = [UIImageView new]; i2.tag = 1; [t addSubview:i2];
+        UILabel *l2 = [UILabel new]; l2.tag = 2; [t addSubview:l2];
         [c insertSubview:t aboveSubview:b];
     }
     t.layer.hidden = YES;
     t.transform = CGAffineTransformIdentity; t.frame = b.frame;
     UIImageView *i2 = [t viewWithTag:1]; UILabel *l2 = (UILabel *)[t viewWithTag:2];
-    i2.image = iv.image; i2.frame = iv.frame; i2.tintColor = [UIColor systemBlueColor];
-    if (l && l2) { l2.text = l.text; l2.font = l.font; l2.frame = l.frame; l2.textColor = [UIColor systemBlueColor]; l2.hidden = l.hidden; l2.alpha = l.alpha; }
+    i2.hidden = !iv;
+    if (iv) { i2.image = iv.image; i2.contentMode = iv.contentMode; i2.frame = iv.frame; i2.tintColor = col; }
+    l2.hidden = !l;
+    if (l) { l2.text = l.text; l2.font = l.font; l2.textAlignment = l.textAlignment; l2.frame = [l convertRect:l.bounds toView:b]; l2.textColor = col; l2.hidden = l.hidden; l2.alpha = l.alpha; }
     return t;
+}
+static void TintAny(UIButton *b, BOOL on) {
+    if ([b viewWithTag:1]) { TintItem(b, on); return; }
+    [b setTitleColor:GIcon() forState:UIControlStateNormal];
 }
 static void TintItemFrac(UIButton *b, CGFloat t) {
     CGFloat r0, g0, b0, a0, r1, g1, b1, a1;
@@ -2201,8 +2212,11 @@ static void TintItemFrac(UIButton *b, CGFloat t) {
     UIImageView *iv = [b viewWithTag:1]; UILabel *l = (UILabel *)[b viewWithTag:2];
     iv.tintColor = c; if (l) l.textColor = c;
 }
+static __weak UIViewController *gSearchPrev;
+static void SearchFocus(void);
 @interface PGTabTarget : NSObject
 + (instancetype)shared;
+- (void)go:(UIViewController *)vc;
 @end
 @implementation PGTabTarget
 + (instancetype)shared { static PGTabTarget *t; static dispatch_once_t o; dispatch_once(&o, ^{ t = [PGTabTarget new]; }); return t; }
@@ -2213,7 +2227,11 @@ static void TintItemFrac(UIButton *b, CGFloat t) {
     BOOL ok = YES;
     if ([d respondsToSelector:@selector(tabBarController:shouldSelectViewController:)]) ok = [d tabBarController:tbc shouldSelectViewController:vc];
     if (!ok) return;
+    // 3.9: Search remembers where it came from (its X / left circle go back there) and opens the keyboard
+    UIViewController *prev = tbc.selectedViewController;
+    if (vc == gVCSearch && (prev == gVCLib || prev == gVCCol)) gSearchPrev = prev;
     tbc.selectedViewController = vc;
+    if (vc == gVCSearch) { dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ SearchFocus(); }); }
     if ([d respondsToSelector:@selector(tabBarController:didSelectViewController:)]) [d tabBarController:tbc didSelectViewController:vc];
     if (vc != gVCLib && gTabSeg) gTabSeg = NO;
     LayoutTab26(tb, YES);
@@ -2234,82 +2252,95 @@ static void TintItemFrac(UIButton *b, CGFloat t) {
 // bar) and lets go on the tab under it
 - (void)hover:(UILongPressGestureRecognizer *)g {
     // 3.8: hold and slide: the selection lifts into real liquid glass (PGLiquidLens, a port of Alexey Demin's
-    // LiquidLensView), follows the finger with squash / stretch, and settles into the tab you let go on
+    // LiquidLensView), follows the finger, and settles into the tab you let go on.
+    // 3.9: the same for Years / Months / All
     UIView *c = g.view;
-    UIButton *bLib = nil, *bCol = nil; PGLiquidLens *lens = nil;
+    UIButton *bLib = nil, *bCol = nil; PGLiquidLens *lens = nil; UIView *shl = nil;
+    NSMutableArray<UIButton *> *segBs = [NSMutableArray array];
     for (UIView *v in c.subviews) {
-        if ([v.accessibilityIdentifier isEqualToString:@"tab_lib"]) bLib = (UIButton *)v;
-        if ([v.accessibilityIdentifier isEqualToString:@"tab_col"]) bCol = (UIButton *)v;
+        NSString *ident = v.accessibilityIdentifier;
+        if ([ident isEqualToString:@"tab_lib"]) bLib = (UIButton *)v;
+        if ([ident isEqualToString:@"tab_col"]) bCol = (UIButton *)v;
+        if ([ident isEqualToString:@"tab_shl"]) shl = v;
+        if ([v isKindOfClass:[UIButton class]] && ([ident isEqualToString:@"Years"] || [ident isEqualToString:@"Months"] || [ident isEqualToString:@"All"])) [segBs addObject:(UIButton *)v];
         if ([v isKindOfClass:[PGLiquidLens class]]) lens = (PGLiquidLens *)v;
     }
-    if (!lens || !bLib || !bCol || gTabSeg) return;
+    [segBs sortUsingComparator:^NSComparisonResult(UIButton *a, UIButton *b) { return a.frame.origin.x < b.frame.origin.x ? NSOrderedAscending : NSOrderedDescending; }];
+    BOOL segMode = gTabSeg && segBs.count == 3 && segBs[0].alpha > 0.5;
+    if (!lens || (!segMode && (!bLib || !bCol))) return;
+    NSArray<UIButton *> *items = segMode ? segBs : @[bLib, bCol];
+    if (g.state == UIGestureRecognizerStateBegan && !segMode && !(bCol.alpha > 0.5)) return;
     CGPoint p = [g locationInView:c];
-    UIButton *under = p.x < CGRectGetMaxX(bLib.frame) ? bLib : bCol;
-    // 3.8.5: bigger than the bar, like iOS 26
-    // 3.8.8: smaller (just a bit wider and taller than a tab)
-    CGFloat w = bLib.frame.size.width + 6, h = bLib.frame.size.height + 12;
-    CGFloat x0 = CGRectGetMinX(bLib.frame) - 3, x1 = CGRectGetMaxX(bCol.frame) + 3 - w;
-    CGFloat cy = CGRectGetMidY(bLib.frame);
+    UIButton *under = items.firstObject; CGFloat best = CGFLOAT_MAX;
+    for (UIButton *b in items) { CGFloat d = fabs(CGRectGetMidX(b.frame) - p.x); if (d < best) { best = d; under = b; } }
+    UIButton *first = items.firstObject, *last = items.lastObject;
+    // 3.8.8: just a bit wider and taller than a tab
+    CGFloat w = first.frame.size.width + (segMode ? 4 : 6), h = first.frame.size.height + (segMode ? 4 : 12);
+    CGFloat x0 = CGRectGetMinX(first.frame) - 3, x1 = CGRectGetMaxX(last.frame) + 3 - w;
+    CGFloat cy = CGRectGetMidY(first.frame);
+    // the glass the items sit on (the biggest one under all of them)
+    UIView *bar = nil;
+    for (UIView *v in c.subviews) if ([v isKindOfClass:[PGGlass class]] && !v.hidden && v.alpha > 0.01 && CGRectContainsPoint(v.frame, first.center) && CGRectContainsPoint(v.frame, last.center) && (!bar || v.frame.size.width > bar.frame.size.width)) bar = v;
     if (g.state == UIGestureRecognizerStateBegan || g.state == UIGestureRecognizerStateChanged) {
         CGRect r = CGRectMake(MAX(x0, MIN(x1, p.x - w / 2)), cy - h / 2, w, h);
         lens.targetFrame = r;
         if (g.state == UIGestureRecognizerStateBegan) {
-            // 3.8.3: no haptics; the lens glides on its own display link, and the tabs blend to blue by how much
-            // of each the lens covers (half over Collections = half-blue Collections), like iOS 26
+            if (segMode) {
+                // the lens takes over from the Years / Months / All highlight
+                CGRect from = shl && shl.alpha > 0.01 ? shl.frame : CGRectInset(under.frame, 4, 6);
+                [UIView performWithoutAnimation:^{ lens.frame = from; [lens layoutIfNeeded]; }];
+                lens.restingColor = shl.backgroundColor ?: lens.restingColor;
+                shl.alpha = 0;
+            }
             lens.alpha = 1;
             [c bringSubviewToFront:lens];
-            // 3.8.4: like iOS 26, the tabs themselves turn plain; only what's seen THROUGH the lens is blue
-            // (blue twins swapped in just for the lens's capture), so half under the lens = half blue
-            TintItem(bLib, NO); TintItem(bCol, NO);
-            UIView *tl = BlueTwin(bLib), *tc = BlueTwin(bCol);
-            __weak UIButton *wl = bLib, *wc = bCol; __weak UIView *wtl = tl, *wtc = tc;
-            // 3.8.5: the lens refracts only the blue tabs (everything else hidden for its capture) and is see-through;
-            // the real tabs get a hole where the lens is, so nothing shows twice
+            // 3.8.4: the items themselves turn plain; only what's seen THROUGH the lens is coloured (twins swapped
+            // in just for the lens's capture), so half under the lens = half coloured
+            NSMutableArray *twins = [NSMutableArray array];
+            for (UIButton *b in items) { TintAny(b, NO); [twins addObject:BlueTwin(b, segMode)]; }
+            NSHashTable *wtw = [NSHashTable weakObjectsHashTable]; for (UIView *t in twins) [wtw addObject:t];
+            NSHashTable *wits = [NSHashTable weakObjectsHashTable]; for (UIView *t in items) [wits addObject:t];
+            // 3.8.5: the lens refracts only the twins (everything else hidden for its capture) and is see-through;
+            // the real items get a hole where the lens is, so nothing shows twice
             lens.captureRoot = c;
             __weak UIView *wcont = c;
             lens.capturing = ^(BOOL on) {
-                UIView *cc = wcont, *x = wtl, *y = wtc; if (!cc || !x || !y) return;
+                UIView *cc = wcont; if (!cc) return;
                 static NSMutableArray *was; if (!was) was = [NSMutableArray array];
                 if (on) {
                     [was removeAllObjects];
-                    for (UIView *v in cc.subviews) if (v != x && v != y && !v.layer.hidden) { v.layer.hidden = YES; [was addObject:v]; }
-                    x.layer.hidden = NO; y.layer.hidden = NO;
+                    for (UIView *v in cc.subviews) if (![wtw containsObject:v] && !v.layer.hidden) { v.layer.hidden = YES; [was addObject:v]; }
+                    for (UIView *t in wtw) t.layer.hidden = NO;
                 } else {
                     for (UIView *v in was) v.layer.hidden = NO;
                     [was removeAllObjects];
-                    x.layer.hidden = YES; y.layer.hidden = YES;
+                    for (UIView *t in wtw) t.layer.hidden = YES;
                 }
             };
             // what the rim bends: the bar's tone inside it, darker outside it (the dark edge band of the real lens)
-            {
-                UIView *bar = nil;
-                for (UIView *v in c.subviews) if ([v isKindOfClass:[PGGlass class]] && CGRectContainsPoint(v.frame, bLib.center) && CGRectContainsPoint(v.frame, bCol.center) && (!bar || v.frame.size.width > bar.frame.size.width)) bar = v;
-                __weak UIView *wbar = bar;
-                lens.drawUnder = ^(CGContextRef ctx) {
-                    UIView *b3 = wbar; if (!b3) return;
-                    CGRect r = b3.frame;   // untransformed is close enough for the tone
-                    CGContextSetFillColorWithColor(ctx, [UIColor colorWithWhite:0 alpha:0.38].CGColor);
-                    CGContextFillRect(ctx, CGRectInset(r, -200, -200));
-                    CGContextSetBlendMode(ctx, kCGBlendModeCopy);
-                    CGContextSetFillColorWithColor(ctx, [UIColor colorWithWhite:1 alpha:0.06].CGColor);
-                    CGContextAddPath(ctx, [UIBezierPath bezierPathWithRoundedRect:r cornerRadius:r.size.height / 2].CGPath);
-                    CGContextFillPath(ctx);
-                    CGContextSetBlendMode(ctx, kCGBlendModeNormal);
-                };
-            }
+            __weak UIView *wbar = bar;
+            lens.drawUnder = ^(CGContextRef ctx) {
+                UIView *b3 = wbar; if (!b3) return;
+                CGRect rr = b3.frame;
+                CGContextSetFillColorWithColor(ctx, [UIColor colorWithWhite:0 alpha:0.38].CGColor);
+                CGContextFillRect(ctx, CGRectInset(rr, -200, -200));
+                CGContextSetBlendMode(ctx, kCGBlendModeCopy);
+                CGContextSetFillColorWithColor(ctx, [UIColor colorWithWhite:1 alpha:0.06].CGColor);
+                CGContextAddPath(ctx, [UIBezierPath bezierPathWithRoundedRect:rr cornerRadius:rr.size.height / 2].CGPath);
+                CGContextFillPath(ctx);
+                CGContextSetBlendMode(ctx, kCGBlendModeNormal);
+            };
             lens.moved = ^(CGRect f) {
-                UIButton *a = wl, *b2 = wc; UIView *cc = wcont; if (!a || !b2 || !cc) return;
-                for (UIButton *bt in @[a, b2]) HoleMask(bt, [cc convertRect:CGRectInset(f, 3, 3) toView:bt]);
+                UIView *cc = wcont; if (!cc) return;
+                for (UIView *bt in wits) HoleMask(bt, [cc convertRect:CGRectInset(f, 3, 3) toView:bt]);
             };
             // the bar swells a little with the lens
-            UIView *pill = nil;
-            // the biggest glass under both tabs is the bar (not the selection highlight)
-            for (UIView *v in c.subviews) if ([v isKindOfClass:[PGGlass class]] && !v.hidden && v.alpha > 0.01 && CGRectContainsPoint(v.frame, bLib.center) && CGRectContainsPoint(v.frame, bCol.center) && (!pill || v.frame.size.width > pill.frame.size.width)) pill = v;
-            if (pill) {
-                CGPoint P = CGPointMake(CGRectGetMidX(pill.frame), CGRectGetMidY(pill.frame)); CGFloat sc = 1.06;
+            if (bar) {
+                CGPoint P = CGPointMake(CGRectGetMidX(bar.frame), CGRectGetMidY(bar.frame)); CGFloat sc = 1.06;
+                NSMutableArray *grow = [NSMutableArray arrayWithObject:bar]; [grow addObjectsFromArray:items]; [grow addObjectsFromArray:twins];
                 [UIView animateWithDuration:0.4 delay:0 usingSpringWithDamping:0.7 initialSpringVelocity:0 options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction animations:^{
-                    for (UIView *v in @[pill, bLib, bCol, tl, tc]) {
-                        CGPoint q = v.center;   // frame-based center (transform is identity here)
+                    for (UIView *v in grow) {
+                        CGPoint q = v.center;
                         v.transform = CGAffineTransformMake(sc, 0, 0, sc, (q.x - P.x) * (sc - 1), (q.y - P.y) * (sc - 1));
                     }
                 } completion:nil];
@@ -2319,21 +2350,23 @@ static void TintItemFrac(UIButton *b, CGFloat t) {
         }
         return;
     }
-    CGRect to = CGRectInset(under.frame, 5, 5);
+    CGRect to = segMode ? CGRectInset(under.frame, 4, 6) : CGRectInset(under.frame, 5, 5);
     lens.following = NO; lens.moved = nil; lens.capturing = nil; lens.drawUnder = nil;
     for (UIView *v in c.subviews) if ([v.accessibilityIdentifier hasSuffix:@"_blue"]) v.layer.hidden = YES;
-    bLib.layer.hidden = NO; bCol.layer.hidden = NO;
+    for (UIButton *b in items) b.layer.hidden = NO;
     // the holes close as the glass fades; the bar settles back
-    __weak UIButton *wl2 = bLib, *wc2 = bCol;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.13 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ wl2.layer.mask = nil; wc2.layer.mask = nil; });
+    NSHashTable *wits2 = [NSHashTable weakObjectsHashTable]; for (UIView *t in items) [wits2 addObject:t];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.13 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ for (UIView *t in wits2) t.layer.mask = nil; });
     [UIView animateWithDuration:0.45 delay:0 usingSpringWithDamping:0.75 initialSpringVelocity:0 options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction animations:^{
         for (UIView *v in c.subviews) if (!CGAffineTransformIsIdentity(v.transform) && ![v isKindOfClass:[PGLiquidLens class]]) v.transform = CGAffineTransformIdentity;
     } completion:nil];
-    TintItem(bLib, under == bLib); TintItem(bCol, under == bCol);
+    for (UIButton *b in items) TintAny(b, !segMode && b == under);
     [lens setLifted:NO animated:YES alongside:^{ lens.frame = to; [lens layoutIfNeeded]; }];
     [c sendSubviewToBack:lens]; for (UIView *v in c.subviews) if ([v isKindOfClass:[PGGlass class]]) [c sendSubviewToBack:v];
-    if (g.state == UIGestureRecognizerStateEnded) [self go:under == bLib ? gVCLib : gVCCol];
-    else { UITabBar *tb = gTabBar; if (tb) LayoutTab26(tb, YES); }
+    if (g.state == UIGestureRecognizerStateEnded) {
+        if (segMode) [self seg:under];
+        else [self go:under == bLib ? gVCLib : gVCCol];
+    } else { UITabBar *tb = gTabBar; if (tb) LayoutTab26(tb, YES); }
 }
 @end
 
@@ -2485,7 +2518,7 @@ static void LayoutTab26(UITabBar *tb, BOOL animated) {
         UIButton *on = sel == gVCCol ? bCol : (sel == gVCLib ? bLib : nil);
         hl.alpha = (on && !seg) ? 1 : 0;
         if (on && !seg) { hl.frame = CGRectInset(on.frame, 5, 5); hl.layer.cornerRadius = hl.frame.size.height / 2; }
-        if (lens && !lens.lifted) { lens.frame = hl.frame; lens.alpha = hl.alpha; lens.restingColor = hlc; hl.alpha = 0; }
+
         TintItem(bLib, sel == gVCLib); TintItem(bCol, sel == gVCCol); TintItem(bSearch, sel == gVCSearch);
         // Years / Months / All
         UISegmentedControl *sc = (UISegmentedControl *)gSegBar;
@@ -2500,6 +2533,11 @@ static void LayoutTab26(UITabBar *tb, BOOL animated) {
         }
         shl.alpha = (seg && segOn) ? 1 : 0;
         if (segOn) { shl.frame = CGRectInset(segOn.frame, 4, 6); shl.layer.cornerRadius = shl.frame.size.height / 2; }
+        // the lens rests as the highlight (the tab's, or Years / Months / All's), so a hold lifts it from there
+        if (lens && !lens.lifted) {
+            UIView *src = seg ? shl : hl;
+            lens.frame = src.frame; lens.alpha = src.alpha; lens.restingColor = hlc; hl.alpha = 0; shl.alpha = 0;
+        }
     };
     if (animated) [UIView animateWithDuration:0.55 delay:0 usingSpringWithDamping:0.72 initialSpringVelocity:0.6 options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState animations:^{ apply(); [c layoutIfNeeded]; } completion:nil];
     else {
@@ -2589,11 +2627,173 @@ static void StyleHeader26(UIWindow *w) {
     if (!CGRectEqualToRect(ms.frame, msf)) ms.frame = msf;
     if (host.clipsToBounds) host.clipsToBounds = NO;
 }
+#pragma mark - iOS 26 search (3.9)
+// Apple's search field moves out of sight at the top; a search pill sits at the bottom instead, with an X to go
+// back. Keyboard up: [ search pill ][ X ] just above it. Keyboard down: [ Library / Collections ][ pill ][ X ].
+// The pill mirrors Apple's field, which keeps the keyboard and does the searching.
+static PGPass *gSearchRow;
+static CGFloat gKbTop;   // keyboard top in screen points (0 = down)
+static UISearchBar *SearchBarOf(UIViewController *vc) {
+    if (!vc) return nil;
+    UIViewController *top = [vc isKindOfClass:[UINavigationController class]] ? ((UINavigationController *)vc).viewControllers.firstObject : vc;
+    UISearchBar *sb = top.navigationItem.searchController.searchBar;
+    if (sb) return sb;
+    if (!vc.isViewLoaded) return nil;
+    NSMutableArray *q = [NSMutableArray arrayWithObject:vc.view]; int n = 0;
+    while (q.count && n++ < 2500) { UIView *v = q.firstObject; [q removeObjectAtIndex:0];
+        if ([v isKindOfClass:[UISearchBar class]]) return (UISearchBar *)v;
+        if ([v isKindOfClass:[UICollectionViewCell class]] || v == gSearchRow) continue;
+        [q addObjectsFromArray:v.subviews]; }
+    return nil;
+}
+static void SearchFocus(void) {
+    UISearchBar *sb = SearchBarOf(gVCSearch);
+    UITextField *tf = sb.searchTextField;
+    if (tf && !tf.isFirstResponder) [tf becomeFirstResponder];
+}
+static void SearchLayout(NSTimeInterval dur, UIViewAnimationOptions curve);
+static void SearchTick(UIWindow *w);
+@interface PGSearchTarget : NSObject
++ (instancetype)shared;
+@end
+@implementation PGSearchTarget
++ (instancetype)shared { static PGSearchTarget *t; static dispatch_once_t o; dispatch_once(&o, ^{ t = [PGSearchTarget new];
+    NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;
+    [nc addObserver:t selector:@selector(kb:) name:UIKeyboardWillChangeFrameNotification object:nil];
+    [nc addObserver:t selector:@selector(kb:) name:UIKeyboardWillHideNotification object:nil];
+    [nc addObserver:t selector:@selector(text:) name:UITextFieldTextDidChangeNotification object:nil];
+    [nc addObserver:t selector:@selector(text:) name:UITextFieldTextDidBeginEditingNotification object:nil];
+    [nc addObserver:t selector:@selector(text:) name:UITextFieldTextDidEndEditingNotification object:nil];
+}); return t; }
+- (void)kb:(NSNotification *)n {
+    CGRect e = [n.userInfo[UIKeyboardFrameEndUserInfoKey] CGRectValue];
+    CGFloat H = UIScreen.mainScreen.bounds.size.height;
+    gKbTop = ([n.name isEqualToString:UIKeyboardWillHideNotification] || e.origin.y >= H - 1 || e.size.height < 10) ? 0 : e.origin.y;
+    NSTimeInterval d = [n.userInfo[UIKeyboardAnimationDurationUserInfoKey] doubleValue];
+    UIViewAnimationOptions cv = [n.userInfo[UIKeyboardAnimationCurveUserInfoKey] unsignedIntegerValue] << 16;
+    if (gSearchRow) SearchLayout(d > 0 ? d : 0.25, cv);
+}
+- (void)text:(NSNotification *)n { if (gSearchRow) SearchLayout(0, 0); }
+- (void)pill:(id)s { SearchFocus(); }
+- (void)back:(id)s {
+    UISearchBar *sb = SearchBarOf(gVCSearch);
+    UITextField *tf = sb.searchTextField;
+    if (tf.isFirstResponder) [tf resignFirstResponder];
+    UIViewController *top = [gVCSearch isKindOfClass:[UINavigationController class]] ? ((UINavigationController *)gVCSearch).viewControllers.firstObject : gVCSearch;
+    UISearchController *sc = top.navigationItem.searchController;
+    @try {
+        if (sb.text.length) { sb.text = @""; if ([sb.delegate respondsToSelector:@selector(searchBar:textDidChange:)]) [sb.delegate searchBar:sb textDidChange:@""]; }
+        if (sc.active) sc.active = NO;
+    } @catch (__unused id e) {}
+    [[PGTabTarget shared] go:gSearchPrev ?: gVCLib];
+    UITabBar *tb = gTabBar; if (tb.window) SearchTick(tb.window);
+}
+@end
+
+static UIView *SearchPart(NSString *ident, Class cls) {
+    for (UIView *v in gSearchRow.subviews) if ([v.accessibilityIdentifier isEqualToString:ident]) return v;
+    UIView *v = [cls new]; v.accessibilityIdentifier = ident;
+    [gSearchRow addSubview:v];
+    return v;
+}
+static UIImageView *SearchIcon(UIView *in, NSString *sym, CGFloat pt) {
+    UIImageView *iv = [in viewWithTag:7];
+    if (!iv) { iv = [UIImageView new]; iv.tag = 7; iv.contentMode = UIViewContentModeCenter; iv.userInteractionEnabled = NO; [in addSubview:iv]; }
+    UIImage *im = [[UIImage systemImageNamed:sym withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:pt weight:UIImageSymbolWeightSemibold]] imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
+    if (iv.image != im) iv.image = im;
+    iv.tintColor = GIcon();
+    return iv;
+}
+static void SearchLayout(NSTimeInterval dur, UIViewAnimationOptions curve) {
+    PGPass *row = gSearchRow; UITabBar *tb = gTabBar; UIWindow *w = row.window;
+    if (!row || !tb || !w) return;
+    UISearchBar *sb = SearchBarOf(gVCSearch); UITextField *tf = sb.searchTextField;
+    BOOL kb = gKbTop > 0;
+    CGFloat W = w.bounds.size.width, D = 52;
+    CGFloat side = kb ? 14 : 20;
+    CGFloat tbH = tb.bounds.size.height;
+    CGFloat downMid = [tb convertPoint:CGPointMake(0, tbH - (tb.safeAreaInsets.bottom > 0 ? 22 : 8) - 30) toView:w].y;
+    CGFloat mid = kb ? [w convertPoint:CGPointMake(0, gKbTop) fromWindow:nil].y - 10 - D / 2 : downMid;
+    PGGlass *left = (PGGlass *)SearchPart(@"s_left", [PGGlass class]);
+    PGGlass *pill = (PGGlass *)SearchPart(@"s_pill", [PGGlass class]);
+    PGGlass *x = (PGGlass *)SearchPart(@"s_x", [PGGlass class]);
+    for (PGGlass *gl in @[left, pill, x]) { LGCompatRegister(gl); if (!gl.gestureRecognizers.count) {
+        SEL a = gl == x ? @selector(back:) : gl == left ? @selector(back:) : @selector(pill:);
+        [gl addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget:[PGSearchTarget shared] action:a]]; } }
+    UIImageView *li = SearchIcon(left, gSearchPrev == gVCCol ? @"rectangle.stack.fill" : @"photo.fill.on.rectangle.fill", 19);
+    UIImageView *xi = SearchIcon(x, @"xmark", 18);
+    UIImageView *mi = SearchIcon(pill, @"magnifyingglass", 16);
+    UILabel *lab = [pill viewWithTag:8];
+    if (!lab) { lab = [UILabel new]; lab.tag = 8; lab.userInteractionEnabled = NO; lab.font = [UIFont systemFontOfSize:17]; [pill addSubview:lab]; }
+    UIView *caret = [pill viewWithTag:9];
+    if (!caret) {
+        caret = [UIView new]; caret.tag = 9; caret.userInteractionEnabled = NO; caret.backgroundColor = UIColor.systemBlueColor; caret.layer.cornerRadius = 1;
+        CABasicAnimation *bl = [CABasicAnimation animationWithKeyPath:@"opacity"];
+        bl.fromValue = @1; bl.toValue = @0; bl.duration = 0.5; bl.autoreverses = YES; bl.repeatCount = HUGE_VALF;
+        bl.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
+        [caret.layer addAnimation:bl forKey:@"blink"]; caret.layer.speed = 1;
+        [pill addSubview:caret];
+    }
+    if (![caret.layer animationForKey:@"blink"]) {
+        CABasicAnimation *bl = [CABasicAnimation animationWithKeyPath:@"opacity"];
+        bl.fromValue = @1; bl.toValue = @0; bl.duration = 0.5; bl.autoreverses = YES; bl.repeatCount = HUGE_VALF;
+        [caret.layer addAnimation:bl forKey:@"blink"];
+    }
+    NSString *t = tf.text ?: @"";
+    lab.text = t.length ? t : @"Search your library...";
+    lab.textColor = t.length ? GIcon() : [UIColor secondaryLabelColor];
+    BOOL editing = tf.isFirstResponder;
+    void (^place)(void) = ^{
+        CGFloat xX = W - side - D;
+        left.alpha = kb ? 0 : 1;
+        CGRect lr = CGRectMake(side, mid - D / 2, D, D);
+        CGFloat px = kb ? side : CGRectGetMaxX(lr) + 10;
+        SetFrame(left, lr);
+        SetFrame(pill, CGRectMake(px, mid - D / 2, xX - 10 - px, D));
+        SetFrame(x, CGRectMake(xX, mid - D / 2, D, D));
+        li.frame = left.bounds; xi.frame = x.bounds;
+        mi.frame = CGRectMake(12, 0, 24, D);
+        CGFloat lx = 42, lw = pill.bounds.size.width - lx - 14;
+        CGFloat tw = t.length ? MIN(lw, ceil([lab sizeThatFits:CGSizeMake(lw, D)].width)) : 0;
+        lab.frame = CGRectMake(lx, 0, lw, D);
+        caret.frame = CGRectMake(lx + tw + (t.length ? 1 : -1), (D - 22) / 2, 2, 22);
+        caret.hidden = !editing;
+    };
+    if (dur > 0) [UIView animateWithDuration:dur delay:0 options:curve | UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction animations:place completion:nil];
+    else place();
+}
+static void SearchTick(UIWindow *w) {
+    UITabBar *tb = gTabBar; UITabBarController *tbc = TabCtl(tb);
+    UIView *c = [tb viewWithTag:TAB_TAG];
+    UINavigationController *nav = [gVCSearch isKindOfClass:[UINavigationController class]] ? (UINavigationController *)gVCSearch : nil;
+    BOOL on = gEnabled && gTab26 && tbc && gVCSearch && tbc.selectedViewController == gVCSearch && w && tb.window == w
+              && !tbc.presentedViewController && !tb.hidden && tb.alpha > 0.01 && (!nav || nav.viewControllers.count <= 1);
+    UISearchBar *sb = gVCSearch ? SearchBarOf(gVCSearch) : nil;
+    if (!on) {
+        if (gSearchRow) { [gSearchRow removeFromSuperview]; gSearchRow = nil; }
+        if (c && c.alpha < 1) c.alpha = 1;
+        if (sb && objc_getAssociatedObject(sb, kMasked)) Unmask(sb);
+        return;
+    }
+    [PGSearchTarget shared];
+    if (!gSearchRow || gSearchRow.window != w) {
+        [gSearchRow removeFromSuperview];
+        gSearchRow = [PGPass new]; gSearchRow.tag = TAB_TAG + 7;
+        [w addSubview:gSearchRow];
+    }
+    if (w.subviews.lastObject != gSearchRow) [w bringSubviewToFront:gSearchRow];
+    gSearchRow.frame = w.bounds;
+    if (c && c.alpha != 0) c.alpha = 0;   // the tab bar steps aside (its hit test still swallows Apple's buttons)
+    if (sb) Mask(sb);                      // Apple's field: out of sight, still doing the work
+    if (!gSearchRow.layer.animationKeys.count && !gSearchRow.subviews.firstObject.layer.animationKeys.count) SearchLayout(0, 0);
+}
+
 static void TabTick(UIWindow *w) {
     if (gLGCompatOn && LGPresentNya() && !LGPresentLA()) gLGCompatOn = NO;   // Liquid Glass loaded after us
     (void)gTabSegUntil;
     if (gTabSeg && !LibSelected()) { gTabSeg = NO; UITabBar *tb = gTabBar; if (tb) LayoutTab26(tb, YES); }
     else if (gTabBar) { UITabBar *tb = gTabBar; if (!tb.layer.animationKeys.count) LayoutTab26(tb, NO); }
+    @try { SearchTick(w); } @catch (__unused id e) {}
     (void)StyleHeader26;   // 3.6.3: Photos draws its date title inside the grid (no label to swap), so it stays
     // 3.6.1: Liquid Glass leaves its glass behind buttons Apple hides (the photo viewer's Live Text button while
     // swiping): empty glass circles are faded out until something shows in them again
