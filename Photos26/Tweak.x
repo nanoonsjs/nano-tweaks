@@ -1528,6 +1528,13 @@ static BOOL gSegHasLast;
 static BOOL TabOwnsSeg(void);
 static void StyleSegBar(UIView *bar) {
     if (!gEnabled) return;
+    if (LGPresentNya() && !LGPresentLA()) {
+        // 3.7: with Liquid Glass it's their glass on Apple's own bar (ours on top made two)
+        for (UIView *s in bar.subviews) if ([s isKindOfClass:[PGGlass class]]) s.hidden = YES;
+        Unmask(bar); if (!bar.userInteractionEnabled) bar.userInteractionEnabled = YES;
+        if (gSegBar != bar) gSegBar = bar;
+        return;
+    }
     if (TabOwnsSeg() && [bar isKindOfClass:[UISegmentedControl class]]) {
         // 3.6: Years / Months / All live in the tab bar now: Apple's (and anything drawn on it) stays out of sight
         if (gSegBar != bar) gSegBar = bar;
@@ -2131,6 +2138,7 @@ static BOOL LibSelected(void) {
     return tbc && gVCLib && tbc.selectedViewController == gVCLib;
 }
 static BOOL TabOwnsSeg(void) {
+    if (YES) return NO;   // 3.7: Apple's Years / Months bar stays (with Liquid Glass's glass)
     return gEnabled && gTab26 && !gInMessages && gTabBar.window && [gSegBar isKindOfClass:[UISegmentedControl class]];
 }
 // Apple's segment for one of ours: by its title, else its usual place
@@ -2291,20 +2299,31 @@ static void LayoutTab26(UITabBar *tb, BOOL animated) {
         if (!gVCLib && vcs.count) gVCLib = vcs[0];
     }
     // For You goes (once Photos has set its tabs up)
-    if (gVCLib && gVCCol && tbc.viewControllers.count > 3 && !objc_getAssociatedObject(tbc, kStyled)) {
-        objc_setAssociatedObject(tbc, kStyled, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    // 3.7: tried again whenever Photos puts it back (a few times at most)
+    static int tries; static BOOL queued;
+    if (gVCLib && gVCCol && tbc.viewControllers.count > 3 && tries < 12 && !queued) {
+        tries++; queued = YES;
         __weak UITabBarController *wt = tbc;
         dispatch_async(dispatch_get_main_queue(), ^{
+            queued = NO;
             UITabBarController *t = wt; if (!t) return;
             NSMutableArray *keep = [NSMutableArray array];
             for (UIViewController *vc in t.viewControllers) if (vc == gVCLib || vc == gVCCol || vc == gVCSearch) [keep addObject:vc];
             if (keep.count >= 2 && keep.count < t.viewControllers.count) {
                 UIViewController *sel = t.selectedViewController;
-                @try { t.viewControllers = keep; if ([keep containsObject:sel]) t.selectedViewController = sel; } @catch (__unused id e) {}
+                @try { [t setViewControllers:keep animated:NO]; if ([keep containsObject:sel]) t.selectedViewController = sel; }
+                @catch (NSException *e) { gTabDebug = [NSString stringWithFormat:@"remove failed: %@", e.reason]; }
             }
-            gVCCol.tabBarItem.title = @"Collections";
+            // Albums -> Collections (title and the iOS 26 icon)
+            UITabBarItem *it = gVCCol.tabBarItem;
+            if (![it.title isEqualToString:@"Collections"]) it.title = @"Collections";
+            UIImage *im = [UIImage systemImageNamed:@"rectangle.stack"], *ims = [UIImage systemImageNamed:@"rectangle.stack.fill"];
+            if (im) { it.image = im; it.selectedImage = ims ?: im; }
         });
     }
+    // 3.7: the bar itself is Liquid Glass's (its own glass and hold-and-slide lens): Photos26 only changes the tabs
+    if (gVCCol && ![gVCCol.tabBarItem.title isEqualToString:@"Collections"]) gVCCol.tabBarItem.title = @"Collections";
+    if (gTabBar == tb) { RemoveTab26(tb); gTabDebug = [NSString stringWithFormat:@"tabs=%lu (Liquid Glass's bar)", (unsigned long)tbc.viewControllers.count]; return; }
     // Apple's bar (and any glass drawn on it) out of sight
     for (UIView *s in tb.subviews) if (s.tag != TAB_TAG) Mask(s);
     PGPass *c = (PGPass *)[tb viewWithTag:TAB_TAG];
