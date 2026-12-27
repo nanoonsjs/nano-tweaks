@@ -47,8 +47,8 @@ static PGLGUniforms PGLGLensPreset(void) {
     u.cornerRoundnessExponent = 2;
     // 3.8.2: tuned against iOS 26's tab bar lens: a wider bending band at the edge (content warps and splits into
     // colour there) and a clear, slightly magnified middle
-    u.glassThickness = 13;
-    u.refractiveIndex = 1.38f;
+    u.glassThickness = 10;
+    u.refractiveIndex = 1.3f;
     u.dispersionStrength = 14;
     u.fresnelDistanceRange = 70;
     u.fresnelIntensity = 0;
@@ -156,6 +156,7 @@ static const double kLensSizeCoef = 0.86, kLensScaleCoef = 1.0;   // 3.8.2: show
     if ((self = [super initWithFrame:CGRectZero device:r.device])) {
         _base = PGLGLensPreset();
         _queue = [r.device newCommandQueue];
+        self.preferredFramesPerSecond = 120;
         _uniforms = [r.device newBufferWithLength:sizeof(PGLGUniforms) options:0];
         CVMetalTextureCacheCreate(kCFAllocatorDefault, NULL, r.device, NULL, &_cache);
         _backdrop = [PGLGBackdropView new];
@@ -295,6 +296,8 @@ static const double kLensSizeCoef = 0.86, kLensScaleCoef = 1.0;   // 3.8.2: show
     CADisplayLink *_link;
     NSMutableArray<NSValue *> *_pos;   // (x, y) samples
     NSMutableArray<NSNumber *> *_times;
+    CFTimeInterval _lastT;
+    double _vel;
 }
 + (BOOL)available { return [PGLGRenderer shared].pipeline != nil; }
 - (instancetype)initWithFrame:(CGRect)frame {
@@ -331,6 +334,8 @@ static const double kLensSizeCoef = 0.86, kLensScaleCoef = 1.0;   // 3.8.2: show
         }
         [_pos removeAllObjects]; [_times removeAllObjects];
         [_link invalidate]; _link = [CADisplayLink displayLinkWithTarget:self selector:@selector(track)];
+        _lastT = 0; _vel = 0;
+        if (@available(iOS 15.0, *)) _link.preferredFrameRateRange = CAFrameRateRangeMake(80, 120, 120);
         [_link addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
         void (^a)(void) = ^{ self->_resting.alpha = self->_glass ? 0 : 1; self->_glass.alpha = 1; if (along) along(); };
         if (animated) [UIView animateWithDuration:0.4 delay:0 usingSpringWithDamping:0.7 initialSpringVelocity:0 options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction animations:a completion:nil];
@@ -349,33 +354,26 @@ static const double kLensSizeCoef = 0.86, kLensScaleCoef = 1.0;   // 3.8.2: show
         else { a(); done(YES); }
     }
 }
-// squash / stretch from the lens's average acceleration over the last 0.3s
+// 3.8.3: every frame the lens glides toward the finger (critically damped, frame-rate independent) instead of a
+// new UIView spring per touch event, and stretches with its smoothed speed (not noisy acceleration)
 - (void)track {
     CFTimeInterval now = CACurrentMediaTime();
-    CALayer *pl = self.layer.presentationLayer ?: self.layer;
-    [_pos addObject:[NSValue valueWithCGPoint:pl.position]]; [_times addObject:@(now)];
-    while (_times.count && now - _times.firstObject.doubleValue > 0.3) { [_times removeObjectAtIndex:0]; [_pos removeObjectAtIndex:0]; }
-    CGFloat acc = 0;
-    if (_pos.count >= 3) {
-        NSMutableArray *vx = [NSMutableArray array], *vy = [NSMutableArray array], *vt = [NSMutableArray array];
-        for (NSUInteger i = 1; i < _pos.count; i++) {
-            double dt = _times[i].doubleValue - _times[i - 1].doubleValue; if (dt <= 0) continue;
-            CGPoint a = _pos[i - 1].CGPointValue, b = _pos[i].CGPointValue;
-            [vx addObject:@((b.x - a.x) / dt)]; [vy addObject:@((b.y - a.y) / dt)];
-            [vt addObject:@((_times[i].doubleValue + _times[i - 1].doubleValue) / 2)];
-        }
-        double ax = 0, ay = 0; int n = 0;
-        for (NSUInteger i = 1; i < vx.count; i++) {
-            double dt = [vt[i] doubleValue] - [vt[i - 1] doubleValue]; if (dt <= 0) continue;
-            ax += ([vx[i] doubleValue] - [vx[i - 1] doubleValue]) / dt;
-            ay += ([vy[i] doubleValue] - [vy[i - 1] doubleValue]) / dt; n++;
-        }
-        if (n) acc = (ax - ay) / n;
-    }
-    CGFloat s = MAX(-0.3, MIN(0.3, acc * 0.00005));
-    CGSize b = self.bounds.size;
-    CGFloat w = b.width * (1 + s), h = b.height * (1 - s);
-    _glass.frame = CGRectMake((b.width - w) / 2, (b.height - h) / 2, w, h);
+    double dt = _lastT > 0 ? MIN(now - _lastT, 1.0 / 30) : 1.0 / 120; _lastT = now;
+    CGRect f = self.frame, t = self.targetFrame;
+    if (self.following && !CGRectIsEmpty(t)) {
+        double k = 1 - exp(-dt * 22);
+        CGRect n = CGRectMake(f.origin.x + (t.origin.x - f.origin.x) * k, f.origin.y + (t.origin.y - f.origin.y) * k,
+                              f.size.width + (t.size.width - f.size.width) * k, f.size.height + (t.size.height - f.size.height) * k);
+        double vx = (CGRectGetMidX(n) - CGRectGetMidX(f)) / dt;
+        _vel += (vx - _vel) * (1 - exp(-dt * 12));
+        [UIView performWithoutAnimation:^{ self.frame = n; }];
+        f = n;
+    } else _vel *= exp(-dt * 12);
+    CGFloat s = MIN(0.14, fabs(_vel) * 0.00022);
+    CGSize b = f.size;
+    CGFloat w = b.width * (1 + s), h = b.height * (1 - s * 0.6);
+    [UIView performWithoutAnimation:^{ self->_glass.frame = CGRectMake((b.width - w) / 2, (b.height - h) / 2, w, h); }];
+    if (self.moved) self.moved(f);
 }
 - (void)dealloc { [_link invalidate]; }
 @end

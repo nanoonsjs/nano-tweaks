@@ -2159,6 +2159,20 @@ static void TabScrolled(CGFloat run, BOOL atBottom) {
 }
 
 static void TintItem(UIButton *b, BOOL on);
+static UIColor *GIcon(void);
+static CGFloat CoverFrac(CGRect lens, CGRect item) {
+    CGFloat ov = MIN(CGRectGetMaxX(lens), CGRectGetMaxX(item)) - MAX(CGRectGetMinX(lens), CGRectGetMinX(item));
+    CGFloat f = MAX(0, MIN(1, ov / MAX(1, MIN(lens.size.width, item.size.width))));
+    return f * f * (3 - 2 * f);   // smoothstep
+}
+static void TintItemFrac(UIButton *b, CGFloat t) {
+    CGFloat r0, g0, b0, a0, r1, g1, b1, a1;
+    UIColor *off = [GIcon() resolvedColorWithTraitCollection:b.traitCollection], *on = [[UIColor systemBlueColor] resolvedColorWithTraitCollection:b.traitCollection];
+    if (![off getRed:&r0 green:&g0 blue:&b0 alpha:&a0] || ![on getRed:&r1 green:&g1 blue:&b1 alpha:&a1]) { TintItem(b, t > 0.5); return; }
+    UIColor *c = [UIColor colorWithRed:r0 + (r1 - r0) * t green:g0 + (g1 - g0) * t blue:b0 + (b1 - b0) * t alpha:a0 + (a1 - a0) * t];
+    UIImageView *iv = [b viewWithTag:1]; UILabel *l = (UILabel *)[b viewWithTag:2];
+    iv.tintColor = c; if (l) l.textColor = c;
+}
 @interface PGTabTarget : NSObject
 + (instancetype)shared;
 @end
@@ -2208,19 +2222,25 @@ static void TintItem(UIButton *b, BOOL on);
     CGFloat cy = CGRectGetMidY(bLib.frame);
     if (g.state == UIGestureRecognizerStateBegan || g.state == UIGestureRecognizerStateChanged) {
         CGRect r = CGRectMake(MAX(x0, MIN(x1, p.x - w / 2)), cy - h / 2, w, h);
+        lens.targetFrame = r;
         if (g.state == UIGestureRecognizerStateBegan) {
+            // 3.8.3: no haptics; the lens glides on its own display link, and the tabs blend to blue by how much
+            // of each the lens covers (half over Collections = half-blue Collections), like iOS 26
             lens.alpha = 1;
             [c bringSubviewToFront:lens];
-            [lens setLifted:YES animated:YES alongside:^{ lens.frame = r; [lens layoutIfNeeded]; }];
-            UIImpactFeedbackGenerator *hf = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleMedium]; [hf impactOccurred];
-        } else {
-            [UIView animateWithDuration:0.18 delay:0 usingSpringWithDamping:0.85 initialSpringVelocity:0 options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction animations:^{ lens.frame = r; [lens layoutIfNeeded]; } completion:nil];
+            __weak UIButton *wl = bLib, *wc = bCol;
+            lens.moved = ^(CGRect f) {
+                UIButton *a = wl, *b2 = wc; if (!a || !b2) return;
+                TintItemFrac(a, CoverFrac(f, a.frame)); TintItemFrac(b2, CoverFrac(f, b2.frame));
+            };
+            lens.following = YES;
+            [lens setLifted:YES animated:YES alongside:nil];
         }
-        TintItem(bLib, under == bLib); TintItem(bCol, under == bCol);
-        static __weak UIButton *last; if (last && last != under) { UISelectionFeedbackGenerator *s2 = [UISelectionFeedbackGenerator new]; [s2 selectionChanged]; } last = under;
         return;
     }
     CGRect to = CGRectInset(under.frame, 5, 5);
+    lens.following = NO; lens.moved = nil;
+    TintItem(bLib, under == bLib); TintItem(bCol, under == bCol);
     [lens setLifted:NO animated:YES alongside:^{ lens.frame = to; [lens layoutIfNeeded]; }];
     [c sendSubviewToBack:lens]; for (UIView *v in c.subviews) if ([v isKindOfClass:[PGGlass class]]) [c sendSubviewToBack:v];
     if (g.state == UIGestureRecognizerStateEnded) [self go:under == bLib ? gVCLib : gVCCol];
