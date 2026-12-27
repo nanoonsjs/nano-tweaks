@@ -2333,6 +2333,7 @@ static void LayoutTab26(UITabBar *tb, BOOL animated) {
     PGLiquidLens *lens = nil;
     for (UIView *v in c.subviews) if ([v isKindOfClass:[PGLiquidLens class]]) lens = (PGLiquidLens *)v;
     if (!lens) { lens = [[PGLiquidLens alloc] initWithFrame:CGRectZero]; [c insertSubview:lens aboveSubview:pill]; }
+    if (lens.captureRoot != tb) lens.captureRoot = tb;
     hl.backgroundColor = hlc; shl.backgroundColor = hlc;
     UIButton *bLib = TabItem(c, @"tab_lib", @"photo.fill.on.rectangle.fill", @"Library", @selector(lib:));
     UIButton *bCol = TabItem(c, @"tab_col", @"rectangle.stack.fill", @"Collections", @selector(col:));

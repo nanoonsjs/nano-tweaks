@@ -47,7 +47,7 @@ static PGLGUniforms PGLGLensPreset(void) {
     u.cornerRoundnessExponent = 2;
     u.glassThickness = 6;
     u.refractiveIndex = 1.1f;
-    u.dispersionStrength = 15;
+    u.dispersionStrength = 22;
     u.fresnelDistanceRange = 70;
     u.fresnelIntensity = 0;
     u.fresnelEdgeSharpness = 0;
@@ -134,6 +134,8 @@ static const double kLensSizeCoef = 1.1, kLensScaleCoef = 0.8;
 #pragma mark - the glass (MTKView)
 
 @interface PGLGView : MTKView <MTKViewDelegate>
+@property (nonatomic, weak) UIView *captureRoot;   // when set: render this view's layers (reliable on iOS 16)
+@property (nonatomic, weak) UIView *hideWhileCapturing;
 @end
 @implementation PGLGView {
     PGLGUniforms _base;
@@ -189,8 +191,38 @@ static const double kLensSizeCoef = 1.1, kLensScaleCoef = 0.8;
     [self setupBufferW:(size_t)(self.bounds.size.width * s) h:(size_t)(self.bounds.size.height * s)];
     _shadow.frame = self.bounds;
 }
+// what's behind, rendered from a root view's layers (the lens itself hidden meanwhile)
+- (void)captureRoot:(UIView *)root {
+    if (!_pixels || !_cvTexture) return;
+    CALayer *cur = self.layer.presentationLayer ?: self.layer;
+    CGRect f = [cur convertRect:cur.bounds toLayer:root.layer];
+    CGSize cs = CGSizeMake(f.size.width * kLensSizeCoef, f.size.height * kLensSizeCoef);
+    CGRect cap = CGRectMake(CGRectGetMidX(f) - cs.width / 2, CGRectGetMidY(f) - cs.height / 2, cs.width, cs.height);
+    CGFloat scale = self.layer.contentsScale * kLensScaleCoef;
+    CVPixelBufferLockBaseAddress(_pixels, 0);
+    size_t w = CVPixelBufferGetWidth(_pixels), h = CVPixelBufferGetHeight(_pixels), bpr = CVPixelBufferGetBytesPerRow(_pixels);
+    CGColorSpaceRef csp = CGColorSpaceCreateDeviceRGB();
+    CGContextRef ctx = CGBitmapContextCreate(CVPixelBufferGetBaseAddress(_pixels), w, h, 8, bpr, csp, kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little);
+    CGColorSpaceRelease(csp);
+    if (ctx) {
+        CGContextClearRect(ctx, CGRectMake(0, 0, w, h));
+        // no flip: the shader's uv runs bottom-up, so the unflipped (upside-down in memory) render is what it wants
+        CGContextScaleCTM(ctx, scale, scale);
+        CGContextTranslateCTM(ctx, -cap.origin.x, -cap.origin.y);
+        UIView *hide = self.hideWhileCapturing ?: self;
+        BOOL was = hide.layer.hidden; hide.layer.hidden = YES;
+        [root.layer renderInContext:ctx];
+        hide.layer.hidden = was;
+        CGContextRelease(ctx);
+    }
+    CVPixelBufferUnlockBaseAddress(_pixels, 0);
+    CVMetalTextureCacheFlush(_cache, 0);
+    _background = CVMetalTextureGetTexture(_cvTexture);
+}
 // what's behind: a backdrop layer under us, drawn into the shared pixel buffer (zero copy into the texture)
 - (void)capture {
+    UIView *root = self.captureRoot;
+    if (root) { [self captureRoot:root]; return; }
     UIView *sv = self.superview;
     if (!sv || !_pixels || !_cvTexture) return;
     CALayer *cur = self.layer.presentationLayer ?: self.layer;
@@ -272,6 +304,7 @@ static const double kLensSizeCoef = 1.1, kLensScaleCoef = 0.8;
     }
     return self;
 }
+- (void)setCaptureRoot:(UIView *)root { _captureRoot = root; _glass.captureRoot = root; _glass.hideWhileCapturing = self; }
 - (UIColor *)restingColor { return _resting.backgroundColor; }
 - (void)setRestingColor:(UIColor *)c { _resting.backgroundColor = c; }
 - (void)layoutSubviews {
