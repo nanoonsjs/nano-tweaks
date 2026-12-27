@@ -1130,6 +1130,9 @@ static void StyleEntry(UIView *entry) {
         CGRect ef = [entry convertRect:entry.bounds toView:nil];
         BOOL kbUp = CGRectGetMaxY(ef) < ew.bounds.size.height - 120;   // the bar rides on the keyboard
         CGFloat wantBottom = kbUp ? entry.bounds.size.height - (strip ? 10 : 4) : entry.bounds.size.height - 51;   // 2.2.7: a bit higher with the keyboard down
+        // 2.3.3: keyboard down: the same spot on the screen every time (after typing, the bar is a different height and
+        // the box stayed up where it was)
+        if (!kbUp && ew && CGRectGetMinY(ef) < ew.bounds.size.height - 2) wantBottom = [ew convertPoint:CGPointMake(0, ew.bounds.size.height - 51) toView:entry].y;
         // 2.2.7: with the keyboard up, the keyboard (with its word suggestions while typing) is drawn from its own
         // window and covered the bottom of the bar: the box sits just above where the keyboard really starts
         if (kbUp) {
@@ -1166,7 +1169,9 @@ static void StyleEntry(UIView *entry) {
                 // never above the bar's own top edge (taps there wouldn't reach the box / send button)
                 // 2.2.12: it may rise above the bar's own top (the bar is only 44 tall while typing): taps there are
                 // passed to it by the host hook below
-                if (inEntry - 14 < wantBottom) wantBottom = MAX(field.bounds.size.height - 60, inEntry - 14);
+                // 2.3.3: always the same gap over the keyboard (not only when it would have been covered: typing
+                // changed the bar's height and the box drifted up)
+                wantBottom = MAX(field.bounds.size.height - 60, inEntry - 12);
             }
         }
         // 2.2.6: worked out from where the box sits WITHOUT our move (its center ignores transforms), not added onto
