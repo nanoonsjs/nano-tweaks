@@ -2717,12 +2717,14 @@ static void SearchLayout(NSTimeInterval dur, UIViewAnimationOptions curve) {
     PGGlass *left = (PGGlass *)SearchPart(@"s_left", [PGGlass class]);
     PGGlass *pill = (PGGlass *)SearchPart(@"s_pill", [PGGlass class]);
     PGGlass *x = (PGGlass *)SearchPart(@"s_x", [PGGlass class]);
-    for (PGGlass *gl in @[left, pill, x]) { LGCompatRegister(gl); if (!gl.gestureRecognizers.count) {
+    // 3.9.1: glass is touch-transparent by default; these are buttons
+    for (PGGlass *gl in @[left, pill, x]) { LGCompatRegister(gl); gl.userInteractionEnabled = YES; if (!gl.gestureRecognizers.count) {
         SEL a = gl == x ? @selector(back:) : gl == left ? @selector(back:) : @selector(pill:);
         [gl addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget:[PGSearchTarget shared] action:a]]; } }
     UIImageView *li = SearchIcon(left, gSearchPrev == gVCCol ? @"rectangle.stack.fill" : @"photo.fill.on.rectangle.fill", 19);
     UIImageView *xi = SearchIcon(x, @"xmark", 18);
     UIImageView *mi = SearchIcon(pill, @"magnifyingglass", 16);
+    li.tintColor = UIColor.systemBlueColor; mi.tintColor = UIColor.systemBlueColor;   // 3.9.1: blue like a selected tab
     UILabel *lab = [pill viewWithTag:8];
     if (!lab) { lab = [UILabel new]; lab.tag = 8; lab.userInteractionEnabled = NO; lab.font = [UIFont systemFontOfSize:17]; [pill addSubview:lab]; }
     UIView *caret = [pill viewWithTag:9];
