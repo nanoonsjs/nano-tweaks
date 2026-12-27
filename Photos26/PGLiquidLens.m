@@ -41,29 +41,26 @@ typedef struct {
     simd_float4 rectangles[PGLG_MAX_RECTS];
 } PGLGUniforms;
 
-// The ".lens" preset
+// The lens (3.9.4: the fields carry the new shader's parameters, see PGLiquidShader.h)
 static PGLGUniforms PGLGLensPreset(void) {
     PGLGUniforms u; memset(&u, 0, sizeof(u));
     u.cornerRoundnessExponent = 2;
-    // 3.8.2: tuned against iOS 26's tab bar lens: a wider bending band at the edge (content warps and splits into
-    // colour there) and a clear, slightly magnified middle
-    // 3.8.7: matched to the iOS 26 Music tab bar: a thick rim that wraps the content round the edge with colour
-    // fringes, nearly no magnification in the middle
-    u.glassThickness = 17;
-    u.refractiveIndex = 1.5f;
-    u.dispersionStrength = 12;
-    u.fresnelDistanceRange = 70;
-    u.fresnelIntensity = 0;
-    u.fresnelEdgeSharpness = 0;
-    u.glareDistanceRange = 30;
-    u.glareAngleConvergence = 0.1f;
-    u.glareOppositeSideBias = 1;
-    u.glareIntensity = 0.22f;
-    u.glareEdgeSharpness = -0.1f;
-    u.glareDirectionOffset = -(float)M_PI / 4;
+    u.materialTint = simd_make_float4(1, 1, 1, 0.045f);   // faint body
+    u.glassThickness = 12;          // bevel width (pt)
+    u.refractiveIndex = 0.55f;      // rim refraction, fraction of the bevel
+    u.dispersionStrength = 0.07f;   // rim colour spread (subtle)
+    u.fresnelDistanceRange = 1.3f;  // capture is 1.3x the lens: real content beyond the edge to bend in
+    u.fresnelIntensity = 1.12f;     // centre magnification
+    u.fresnelEdgeSharpness = 1.8f;  // rim blur (pt)
+    u.glareDistanceRange = 0.5f;    // centre blur (pt)
+    u.glareAngleConvergence = 2.2f; // specular falloff round the rim
+    u.glareOppositeSideBias = 0.45f;
+    u.glareIntensity = 0.95f;
+    u.glareEdgeSharpness = 0.18f;   // inner shading
+    u.touchPoint = simd_make_float2(-0.55f, 0.83f);
     return u;
 }
-static const double kLensSizeCoef = 0.94, kLensScaleCoef = 1.0;   // 3.8.2: shows 86% of what is under it = ~1.16x magnified
+static const double kLensSizeCoef = 1.3, kLensScaleCoef = 1.0;   // capture 1.3x the lens (the shader bends the rim's share in)
 
 #pragma mark - renderer (shared device + pipeline)
 
@@ -276,6 +273,15 @@ static const double kLensSizeCoef = 0.94, kLensScaleCoef = 1.0;   // 3.8.2: show
     u.rectangleCount = 1;
     u.rectangles[0] = simd_make_float4(0, 0, self.bounds.size.width, self.bounds.size.height);
     u.cornerRadius = self.layer.cornerRadius;
+    // the light sits up and to the left of the screen: it swings round the rim as the lens slides
+    UIWindow *w = self.window;
+    if (w) {
+        CALayer *cur = self.layer.presentationLayer ?: self.layer;
+        CGPoint c = [cur convertPoint:CGPointMake(CGRectGetMidX(cur.bounds), CGRectGetMidY(cur.bounds)) toLayer:w.layer];
+        double fx = c.x / MAX(1.0, w.bounds.size.width) - 0.5;
+        double a = M_PI * (0.64 + fx * 0.35);
+        u.touchPoint = simd_make_float2((float)cos(a), (float)sin(a));
+    }
     memcpy(_uniforms.contents, &u, sizeof(u));
 }
 - (void)mtkView:(MTKView *)view drawableSizeWillChange:(CGSize)size {}
@@ -350,7 +356,7 @@ static const double kLensSizeCoef = 0.94, kLensScaleCoef = 1.0;   // 3.8.2: show
         _lastT = 0; _vel = 0;
         if (@available(iOS 15.0, *)) _link.preferredFrameRateRange = CAFrameRateRangeMake(80, 120, 120);
         [_link addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
-        void (^a)(void) = ^{ self->_resting.alpha = self->_glass ? 0.45 : 1; self->_glass.alpha = 1; if (along) along(); };
+        void (^a)(void) = ^{ self->_resting.alpha = self->_glass ? 0 : 1; self->_glass.alpha = 1; if (along) along(); };   // 3.9.4: the glass carries its own body
         if (animated) [UIView animateWithDuration:0.4 delay:0 usingSpringWithDamping:0.7 initialSpringVelocity:0 options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction animations:a completion:nil];
         else a();
     } else {

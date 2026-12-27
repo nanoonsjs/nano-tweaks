@@ -2345,7 +2345,7 @@ static void LensPulse(void) {
             lens.drawUnder = ^(CGContextRef ctx) {
                 UIView *b3 = wbar; if (!b3) return;
                 CGRect rr = b3.frame;
-                CGContextSetFillColorWithColor(ctx, [UIColor colorWithWhite:0 alpha:0.38].CGColor);
+                CGContextSetFillColorWithColor(ctx, [UIColor colorWithWhite:0 alpha:0.28].CGColor);
                 CGContextFillRect(ctx, CGRectInset(rr, -200, -200));
                 CGContextSetBlendMode(ctx, kCGBlendModeCopy);
                 CGContextSetFillColorWithColor(ctx, [UIColor colorWithWhite:1 alpha:0.06].CGColor);
