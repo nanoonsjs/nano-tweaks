@@ -2153,8 +2153,10 @@ static void TabSetSeg(BOOL on) {
     if (on == gTabSeg || (on && !LibSelected())) return;
     gTabSeg = on; UITabBar *tb = gTabBar; if (tb) LayoutTab26(tb, YES);
 }
-static void TabScrolled(CGFloat run, BOOL atBottom) {
+static void TabScrolled(CGFloat run, BOOL atBottom, BOOL nearBottom) {
     if (atBottom) { TabSetSeg(NO); return; }
+    // 3.9.3: at the bottom it stays Library / Collections, even while a finger pulls the grid up a little
+    if (nearBottom) return;
     if (run < -30) TabSetSeg(YES);   // 3.6.3: stays open until the bottom
 }
 
@@ -2217,7 +2219,19 @@ static void SearchFocus(void);
 @interface PGTabTarget : NSObject
 + (instancetype)shared;
 - (void)go:(UIViewController *)vc;
+- (void)hoverIn:(UIView *)c at:(CGPoint)p state:(UIGestureRecognizerState)st;
 @end
+static BOOL gSearchHold, gSearchLeaving, gSearchArriving;
+static void SearchTick(UIWindow *w);
+// 3.9.3: tapping the tab you're already on: the lens swells a little and settles (like iOS 26)
+static void LensPulse(void) {
+    UITabBar *tb = gTabBar; UIView *c = [tb viewWithTag:TAB_TAG]; UIView *lens = nil;
+    for (UIView *v in c.subviews) if ([NSStringFromClass(v.class) isEqualToString:@"PGLiquidLens"]) lens = v;
+    if (!lens || lens.alpha < 0.05) return;
+    [UIView animateWithDuration:0.14 delay:0 options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionCurveEaseOut animations:^{ lens.transform = CGAffineTransformMakeScale(1.14, 1.2); } completion:^(BOOL f) {
+        [UIView animateWithDuration:0.5 delay:0 usingSpringWithDamping:0.5 initialSpringVelocity:0 options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction animations:^{ lens.transform = CGAffineTransformIdentity; } completion:nil];
+    }];
+}
 @implementation PGTabTarget
 + (instancetype)shared { static PGTabTarget *t; static dispatch_once_t o; dispatch_once(&o, ^{ t = [PGTabTarget new]; }); return t; }
 - (void)go:(UIViewController *)vc {
@@ -2229,8 +2243,11 @@ static void SearchFocus(void);
     if (!ok) return;
     // 3.9: Search remembers where it came from (its X / left circle go back there) and opens the keyboard
     UIViewController *prev = tbc.selectedViewController;
+    if (vc == prev && (vc == gVCLib || vc == gVCCol)) LensPulse();
     if (vc == gVCSearch && (prev == gVCLib || prev == gVCCol)) gSearchPrev = prev;
+    if (vc == gVCSearch && prev != gVCSearch) gSearchArriving = YES;   // the search circle grows into the pill
     tbc.selectedViewController = vc;
+    if (vc == gVCSearch) { if (tb.window) SearchTick(tb.window); }
     if (vc == gVCSearch) { dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ SearchFocus(); }); }
     if ([d respondsToSelector:@selector(tabBarController:didSelectViewController:)]) [d tabBarController:tbc didSelectViewController:vc];
     if (vc != gVCLib && gTabSeg) gTabSeg = NO;
@@ -2250,11 +2267,11 @@ static void SearchFocus(void);
 - (void)touched:(UIButton *)b { }
 // 3.6.1: hold and slide across Library / Collections: the highlight follows the finger (like Liquid Glass's tab
 // bar) and lets go on the tab under it
-- (void)hover:(UILongPressGestureRecognizer *)g {
+- (void)hover:(UILongPressGestureRecognizer *)g { [self hoverIn:g.view at:[g locationInView:g.view] state:g.state]; }
+- (void)hoverIn:(UIView *)c at:(CGPoint)p state:(UIGestureRecognizerState)st {
     // 3.8: hold and slide: the selection lifts into real liquid glass (PGLiquidLens, a port of Alexey Demin's
     // LiquidLensView), follows the finger, and settles into the tab you let go on.
     // 3.9: the same for Years / Months / All
-    UIView *c = g.view;
     UIButton *bLib = nil, *bCol = nil; PGLiquidLens *lens = nil; UIView *shl = nil;
     NSMutableArray<UIButton *> *segBs = [NSMutableArray array];
     for (UIView *v in c.subviews) {
@@ -2267,10 +2284,16 @@ static void SearchFocus(void);
     }
     [segBs sortUsingComparator:^NSComparisonResult(UIButton *a, UIButton *b) { return a.frame.origin.x < b.frame.origin.x ? NSOrderedAscending : NSOrderedDescending; }];
     BOOL segMode = gTabSeg && segBs.count == 3 && segBs[0].alpha > 0.5;
+    // 3.9.3: holding the Library circle beside Years / Months / All opens the whole tab bar (they hide until the
+    // next scroll up), and the lens hovers Library / Collections
+    if (st == UIGestureRecognizerStateBegan && segMode && bLib && p.x < CGRectGetMaxX(bLib.frame) + 6) {
+        gTabSeg = NO; UITabBar *tb0 = gTabBar;
+        if (tb0) { [UIView performWithoutAnimation:^{ LayoutTab26(tb0, NO); }]; LayoutTab26(tb0, YES); }
+        segMode = NO;
+    }
     if (!lens || (!segMode && (!bLib || !bCol))) return;
     NSArray<UIButton *> *items = segMode ? segBs : @[bLib, bCol];
-    if (g.state == UIGestureRecognizerStateBegan && !segMode && !(bCol.alpha > 0.5)) return;
-    CGPoint p = [g locationInView:c];
+    if (st == UIGestureRecognizerStateBegan && !segMode && !(bCol.alpha > 0.5)) return;
     UIButton *under = items.firstObject; CGFloat best = CGFLOAT_MAX;
     for (UIButton *b in items) { CGFloat d = fabs(CGRectGetMidX(b.frame) - p.x); if (d < best) { best = d; under = b; } }
     UIButton *first = items.firstObject, *last = items.lastObject;
@@ -2281,10 +2304,10 @@ static void SearchFocus(void);
     // the glass the items sit on (the biggest one under all of them)
     UIView *bar = nil;
     for (UIView *v in c.subviews) if ([v isKindOfClass:[PGGlass class]] && !v.hidden && v.alpha > 0.01 && CGRectContainsPoint(v.frame, first.center) && CGRectContainsPoint(v.frame, last.center) && (!bar || v.frame.size.width > bar.frame.size.width)) bar = v;
-    if (g.state == UIGestureRecognizerStateBegan || g.state == UIGestureRecognizerStateChanged) {
+    if (st == UIGestureRecognizerStateBegan || st == UIGestureRecognizerStateChanged) {
         CGRect r = CGRectMake(MAX(x0, MIN(x1, p.x - w / 2)), cy - h / 2, w, h);
         lens.targetFrame = r;
-        if (g.state == UIGestureRecognizerStateBegan) {
+        if (st == UIGestureRecognizerStateBegan) {
             if (segMode) {
                 // the lens takes over from the Years / Months / All highlight
                 CGRect from = shl && shl.alpha > 0.01 ? shl.frame : CGRectInset(under.frame, 4, 6);
@@ -2363,7 +2386,7 @@ static void SearchFocus(void);
     for (UIButton *b in items) TintAny(b, !segMode && b == under);
     [lens setLifted:NO animated:YES alongside:^{ lens.frame = to; [lens layoutIfNeeded]; }];
     [c sendSubviewToBack:lens]; for (UIView *v in c.subviews) if ([v isKindOfClass:[PGGlass class]]) [c sendSubviewToBack:v];
-    if (g.state == UIGestureRecognizerStateEnded) {
+    if (st == UIGestureRecognizerStateEnded) {
         if (segMode) [self seg:under];
         else [self go:under == bLib ? gVCLib : gVCCol];
     } else { UITabBar *tb = gTabBar; if (tb) LayoutTab26(tb, YES); }
@@ -2652,7 +2675,7 @@ static void SearchFocus(void) {
     if (tf && !tf.isFirstResponder) [tf becomeFirstResponder];
 }
 static void SearchLayout(NSTimeInterval dur, UIViewAnimationOptions curve);
-static void SearchTick(UIWindow *w);
+static void SearchMorphOut(void (^done)(void));
 @interface PGSearchTarget : NSObject
 + (instancetype)shared;
 @end
@@ -2685,8 +2708,26 @@ static void SearchTick(UIWindow *w);
         if (sb.text.length) { sb.text = @""; if ([sb.delegate respondsToSelector:@selector(searchBar:textDidChange:)]) [sb.delegate searchBar:sb textDidChange:@""]; }
         if (sc.active) sc.active = NO;
     } @catch (__unused id e) {}
+    // 3.9.3: the left circle grows back into Library / Collections and the pill shrinks into the search circle
+    gSearchLeaving = YES;
     [[PGTabTarget shared] go:gSearchPrev ?: gVCLib];
-    UITabBar *tb = gTabBar; if (tb.window) SearchTick(tb.window);
+    SearchMorphOut(^{ gSearchLeaving = NO; UITabBar *tb = gTabBar; if (tb.window) SearchTick(tb.window); });
+}
+// hold the left circle: the whole tab bar comes back and the lens hovers Library / Collections
+- (void)hold:(UILongPressGestureRecognizer *)g {
+    UITabBar *tb = gTabBar; UIView *c = [tb viewWithTag:TAB_TAG];
+    if (!c) return;
+    if (g.state == UIGestureRecognizerStateBegan) {
+        gSearchHold = YES;
+        UISearchBar *sb = SearchBarOf(gVCSearch); if (sb.searchTextField.isFirstResponder) [sb.searchTextField resignFirstResponder];
+        [UIView animateWithDuration:0.25 animations:^{ gSearchRow.alpha = 0; c.alpha = 1; }];
+    }
+    [[PGTabTarget shared] hoverIn:c at:[g locationInView:c] state:g.state];
+    if (g.state >= UIGestureRecognizerStateEnded) {
+        gSearchHold = NO;
+        if (gSearchRow) gSearchRow.alpha = 1;
+        if (tb.window) SearchTick(tb.window);
+    }
 }
 @end
 
@@ -2720,10 +2761,12 @@ static void SearchLayout(NSTimeInterval dur, UIViewAnimationOptions curve) {
     // 3.9.1: glass is touch-transparent by default; these are buttons
     for (PGGlass *gl in @[left, pill, x]) { LGCompatRegister(gl); gl.userInteractionEnabled = YES; if (!gl.gestureRecognizers.count) {
         SEL a = gl == x ? @selector(back:) : gl == left ? @selector(back:) : @selector(pill:);
-        [gl addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget:[PGSearchTarget shared] action:a]]; } }
+        [gl addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget:[PGSearchTarget shared] action:a]];
+        if (gl == left) { UILongPressGestureRecognizer *lp = [[UILongPressGestureRecognizer alloc] initWithTarget:[PGSearchTarget shared] action:@selector(hold:)]; lp.minimumPressDuration = 0.18; lp.allowableMovement = 2000; [gl addGestureRecognizer:lp]; } } }
     UIImageView *li = SearchIcon(left, gSearchPrev == gVCCol ? @"rectangle.stack.fill" : @"photo.fill.on.rectangle.fill", 19);
     UIImageView *xi = SearchIcon(x, @"xmark", 18);
     UIImageView *mi = SearchIcon(pill, @"magnifyingglass", 16);
+    li.tintColor = GIcon(); mi.tintColor = GIcon(); xi.tintColor = GIcon();
     UILabel *lab = [pill viewWithTag:8];
     if (!lab) { lab = [UILabel new]; lab.tag = 8; lab.userInteractionEnabled = NO; lab.font = [UIFont systemFontOfSize:17]; [pill addSubview:lab]; }
     UIView *caret = [pill viewWithTag:9];
@@ -2760,10 +2803,50 @@ static void SearchLayout(NSTimeInterval dur, UIViewAnimationOptions curve) {
         caret.frame = CGRectMake(lx + tw + (t.length ? 1 : -1), (D - 22) / 2, 2, 22);
         caret.hidden = !editing;
     };
-    if (dur > 0) [UIView animateWithDuration:dur delay:0 options:curve | UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction animations:place completion:nil];
+    if (dur > 0 && curve == 0) [UIView animateWithDuration:dur delay:0 usingSpringWithDamping:0.78 initialSpringVelocity:0 options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction animations:place completion:nil];
+    else if (dur > 0) [UIView animateWithDuration:dur delay:0 options:curve | UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction animations:place completion:nil];
     else place();
 }
+// where the tab bar's pill and search circle are, in the window
+static BOOL TabRects(CGRect *pillR, CGRect *searchR) {
+    UITabBar *tb = gTabBar; UIView *c = [tb viewWithTag:TAB_TAG]; UIWindow *w = tb.window;
+    UIView *p = nil, *sg = nil;
+    for (UIView *v in c.subviews) { if ([v.accessibilityIdentifier isEqualToString:@"tab_pill"]) p = v; if ([v.accessibilityIdentifier isEqualToString:@"tab_search"]) sg = v; }
+    if (!p || !sg || !w) return NO;
+    // the pill as it sits in Library / Collections (not the Years / Months / All circle)
+    CGRect pr = [c convertRect:p.frame toView:w];
+    CGFloat W = tb.bounds.size.width, side = 20, row = 60;
+    CGFloat pillW = round(MIN(230, (W - side * 2 - row - 14) * 0.64));
+    pr.size.width = MAX(pr.size.width, pillW);
+    *pillR = pr; *searchR = [c convertRect:sg.frame toView:w];
+    return YES;
+}
+static void SearchSeed(void) {
+    CGRect pr, sr; if (!TabRects(&pr, &sr)) return;
+    UIView *left = nil, *pill = nil, *x = nil;
+    for (UIView *v in gSearchRow.subviews) { NSString *i = v.accessibilityIdentifier; if ([i isEqualToString:@"s_left"]) left = v; else if ([i isEqualToString:@"s_pill"]) pill = v; else if ([i isEqualToString:@"s_x"]) x = v; }
+    SetFrame(left, pr); SetFrame(pill, sr); SetFrame(x, sr); x.alpha = 0;
+    [left viewWithTag:7].frame = left.bounds; [x viewWithTag:7].frame = x.bounds;
+}
+static void SearchMorphOut(void (^done)(void)) {
+    CGRect pr, sr;
+    if (!gSearchRow || !TabRects(&pr, &sr)) { if (done) done(); return; }
+    UIView *left = nil, *pill = nil, *x = nil;
+    for (UIView *v in gSearchRow.subviews) { NSString *i = v.accessibilityIdentifier; if ([i isEqualToString:@"s_left"]) left = v; else if ([i isEqualToString:@"s_pill"]) pill = v; else if ([i isEqualToString:@"s_x"]) x = v; }
+    for (UIView *v in pill.subviews) if (v.tag == 8 || v.tag == 9) v.hidden = YES;
+    [UIView animateWithDuration:0.42 delay:0 usingSpringWithDamping:0.82 initialSpringVelocity:0 options:UIViewAnimationOptionBeginFromCurrentState animations:^{
+        SetFrame(left, pr); left.alpha = 1; [left viewWithTag:7].frame = left.bounds;
+        SetFrame(pill, sr); [pill viewWithTag:7].frame = pill.bounds;
+        SetFrame(x, sr); x.alpha = 0;
+    } completion:^(BOOL f) {
+        UITabBar *tb = gTabBar; UIView *c = [tb viewWithTag:TAB_TAG];
+        c.alpha = 1;
+        [gSearchRow removeFromSuperview]; gSearchRow = nil;
+        if (done) done();
+    }];
+}
 static void SearchTick(UIWindow *w) {
+    if (gSearchLeaving || gSearchHold) return;
     UITabBar *tb = gTabBar; UITabBarController *tbc = TabCtl(tb);
     UIView *c = [tb viewWithTag:TAB_TAG];
     UINavigationController *nav = [gVCSearch isKindOfClass:[UINavigationController class]] ? (UINavigationController *)gVCSearch : nil;
@@ -2773,7 +2856,8 @@ static void SearchTick(UIWindow *w) {
     if (!on) {
         if (gSearchRow) { [gSearchRow removeFromSuperview]; gSearchRow = nil; }
         if (c && c.alpha < 1) c.alpha = 1;
-        if (sb && objc_getAssociatedObject(sb, kMasked)) Unmask(sb);
+        if (sb && objc_getAssociatedObject(sb, kMasked)) { Unmask(sb); sb.userInteractionEnabled = YES; }
+        gSearchArriving = NO;
         return;
     }
     [PGSearchTarget shared];
@@ -2785,8 +2869,17 @@ static void SearchTick(UIWindow *w) {
     if (w.subviews.lastObject != gSearchRow) [w bringSubviewToFront:gSearchRow];
     gSearchRow.frame = w.bounds;
     if (c && c.alpha != 0) c.alpha = 0;   // the tab bar steps aside (its hit test still swallows Apple's buttons)
-    if (sb) Mask(sb);                      // Apple's field: out of sight, still doing the work
-    if (!gSearchRow.layer.animationKeys.count && !gSearchRow.subviews.firstObject.layer.animationKeys.count) SearchLayout(0, 0);
+    if (sb) { Mask(sb); sb.userInteractionEnabled = NO; }   // Apple's field: out of sight (and out of reach), still doing the work
+    if (gSearchArriving) {
+        // 3.9.3: the search circle grows into the pill, the tab pill shrinks into the left circle
+        gSearchArriving = NO;
+        SearchLayout(0, 0); SearchSeed();
+        SearchLayout(0.5, 0);
+        return;
+    }
+    BOOL busy = NO;
+    for (UIView *v in gSearchRow.subviews) if (v.layer.animationKeys.count) busy = YES;
+    if (!busy) SearchLayout(0, 0);
 }
 
 static void TabTick(UIWindow *w) {
@@ -2913,7 +3006,7 @@ static UIView *TextModeAnchor(UIAlertController *a) {
     if ((dy > 0) != (run > 0)) run = 0;
     run += dy;
     CGFloat maxY = self.contentSize.height - self.bounds.size.height + self.adjustedContentInset.bottom;
-    if (TabOwnsSeg()) { TabScrolled(run, o.y >= maxY - 30 && dy > 0); return; }
+    if (TabOwnsSeg()) { TabScrolled(run, o.y >= maxY - 30 && dy > 0, o.y >= maxY - 160); return; }
     if (o.y >= maxY - 30) { SetSegShown(YES, YES); return; }
     if (run > 24) SetSegShown(YES, YES);
     else if (run < -24) SetSegShown(NO, YES);
