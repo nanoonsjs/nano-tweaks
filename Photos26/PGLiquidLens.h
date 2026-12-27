@@ -9,6 +9,7 @@
 @property (nonatomic) BOOL following;
 @property (nonatomic, copy) void (^moved)(CGRect frame);   // each frame while lifted
 @property (nonatomic, copy) void (^capturing)(BOOL on);   // around each capture: swap in what the lens should show
+@property (nonatomic, copy) void (^drawUnder)(CGContextRef ctx);   // painted under the capture (root coordinates)
 + (BOOL)available;   // Metal shaders compiled
 - (void)setLifted:(BOOL)lifted animated:(BOOL)animated alongside:(void (^)(void))along;
 @end

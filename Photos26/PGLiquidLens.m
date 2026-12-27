@@ -47,21 +47,23 @@ static PGLGUniforms PGLGLensPreset(void) {
     u.cornerRoundnessExponent = 2;
     // 3.8.2: tuned against iOS 26's tab bar lens: a wider bending band at the edge (content warps and splits into
     // colour there) and a clear, slightly magnified middle
-    u.glassThickness = 10;
-    u.refractiveIndex = 1.3f;
-    u.dispersionStrength = 14;
+    // 3.8.7: matched to the iOS 26 Music tab bar: a thick rim that wraps the content round the edge with colour
+    // fringes, nearly no magnification in the middle
+    u.glassThickness = 17;
+    u.refractiveIndex = 1.5f;
+    u.dispersionStrength = 12;
     u.fresnelDistanceRange = 70;
     u.fresnelIntensity = 0;
     u.fresnelEdgeSharpness = 0;
     u.glareDistanceRange = 30;
     u.glareAngleConvergence = 0.1f;
     u.glareOppositeSideBias = 1;
-    u.glareIntensity = 0.1f;
+    u.glareIntensity = 0.22f;
     u.glareEdgeSharpness = -0.1f;
     u.glareDirectionOffset = -(float)M_PI / 4;
     return u;
 }
-static const double kLensSizeCoef = 0.78, kLensScaleCoef = 1.0;   // 3.8.2: shows 86% of what is under it = ~1.16x magnified
+static const double kLensSizeCoef = 0.94, kLensScaleCoef = 1.0;   // 3.8.2: shows 86% of what is under it = ~1.16x magnified
 
 #pragma mark - renderer (shared device + pipeline)
 
@@ -139,6 +141,7 @@ static const double kLensSizeCoef = 0.78, kLensScaleCoef = 1.0;   // 3.8.2: show
 @property (nonatomic, weak) UIView *captureRoot;   // when set: render this view's layers (reliable on iOS 16)
 @property (nonatomic, weak) UIView *hideWhileCapturing;
 @property (nonatomic, copy) void (^capturing)(BOOL on);
+@property (nonatomic, copy) void (^drawUnder)(CGContextRef ctx);
 @end
 @implementation PGLGView {
     PGLGUniforms _base;
@@ -220,6 +223,7 @@ static const double kLensSizeCoef = 0.78, kLensScaleCoef = 1.0;   // 3.8.2: show
         (void)scale;
         CGContextScaleCTM(ctx, w / MAX(1, cs.width), h / MAX(1, cs.height));
         CGContextTranslateCTM(ctx, -cap.origin.x, -cap.origin.y);
+        if (self.drawUnder) self.drawUnder(ctx);
         UIView *hide = self.hideWhileCapturing ?: self;
         BOOL was = hide.layer.hidden; hide.layer.hidden = YES;
         void (^cap)(BOOL) = self.capturing;
@@ -320,6 +324,7 @@ static const double kLensSizeCoef = 0.78, kLensScaleCoef = 1.0;   // 3.8.2: show
     }
     return self;
 }
+- (void)setDrawUnder:(void (^)(CGContextRef))cb { _drawUnder = [cb copy]; _glass.drawUnder = cb; }
 - (void)setCapturing:(void (^)(BOOL))cb { _capturing = [cb copy]; _glass.capturing = cb; }
 - (void)setCaptureRoot:(UIView *)root { _captureRoot = root; _glass.captureRoot = root; _glass.hideWhileCapturing = self; }
 - (UIColor *)restingColor { return _resting.backgroundColor; }

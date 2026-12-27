@@ -2279,6 +2279,23 @@ static void TintItemFrac(UIButton *b, CGFloat t) {
                     x.layer.hidden = YES; y.layer.hidden = YES;
                 }
             };
+            // what the rim bends: the bar's tone inside it, darker outside it (the dark edge band of the real lens)
+            {
+                UIView *bar = nil;
+                for (UIView *v in c.subviews) if ([v isKindOfClass:[PGGlass class]] && CGRectContainsPoint(v.frame, bLib.center) && CGRectContainsPoint(v.frame, bCol.center) && (!bar || v.frame.size.width > bar.frame.size.width)) bar = v;
+                __weak UIView *wbar = bar;
+                lens.drawUnder = ^(CGContextRef ctx) {
+                    UIView *b3 = wbar; if (!b3) return;
+                    CGRect r = b3.frame;   // untransformed is close enough for the tone
+                    CGContextSetFillColorWithColor(ctx, [UIColor colorWithWhite:0 alpha:0.38].CGColor);
+                    CGContextFillRect(ctx, CGRectInset(r, -200, -200));
+                    CGContextSetBlendMode(ctx, kCGBlendModeCopy);
+                    CGContextSetFillColorWithColor(ctx, [UIColor colorWithWhite:1 alpha:0.06].CGColor);
+                    CGContextAddPath(ctx, [UIBezierPath bezierPathWithRoundedRect:r cornerRadius:r.size.height / 2].CGPath);
+                    CGContextFillPath(ctx);
+                    CGContextSetBlendMode(ctx, kCGBlendModeNormal);
+                };
+            }
             lens.moved = ^(CGRect f) {
                 UIButton *a = wl, *b2 = wc; UIView *cc = wcont; if (!a || !b2 || !cc) return;
                 for (UIButton *bt in @[a, b2]) HoleMask(bt, [cc convertRect:CGRectInset(f, 3, 3) toView:bt]);
@@ -2302,7 +2319,7 @@ static void TintItemFrac(UIButton *b, CGFloat t) {
         return;
     }
     CGRect to = CGRectInset(under.frame, 5, 5);
-    lens.following = NO; lens.moved = nil; lens.capturing = nil;
+    lens.following = NO; lens.moved = nil; lens.capturing = nil; lens.drawUnder = nil;
     for (UIView *v in c.subviews) if ([v.accessibilityIdentifier hasSuffix:@"_blue"]) v.layer.hidden = YES;
     bLib.layer.hidden = NO; bCol.layer.hidden = NO;
     // the holes close as the glass fades; the bar settles back
