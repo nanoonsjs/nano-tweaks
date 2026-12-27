@@ -2724,7 +2724,6 @@ static void SearchLayout(NSTimeInterval dur, UIViewAnimationOptions curve) {
     UIImageView *li = SearchIcon(left, gSearchPrev == gVCCol ? @"rectangle.stack.fill" : @"photo.fill.on.rectangle.fill", 19);
     UIImageView *xi = SearchIcon(x, @"xmark", 18);
     UIImageView *mi = SearchIcon(pill, @"magnifyingglass", 16);
-    li.tintColor = UIColor.systemBlueColor; mi.tintColor = UIColor.systemBlueColor;   // 3.9.1: blue like a selected tab
     UILabel *lab = [pill viewWithTag:8];
     if (!lab) { lab = [UILabel new]; lab.tag = 8; lab.userInteractionEnabled = NO; lab.font = [UIFont systemFontOfSize:17]; [pill addSubview:lab]; }
     UIView *caret = [pill viewWithTag:9];
