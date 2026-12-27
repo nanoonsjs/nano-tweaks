@@ -2246,8 +2246,9 @@ static void TintItemFrac(UIButton *b, CGFloat t) {
     CGPoint p = [g locationInView:c];
     UIButton *under = p.x < CGRectGetMaxX(bLib.frame) ? bLib : bCol;
     // 3.8.5: bigger than the bar, like iOS 26
-    CGFloat w = bLib.frame.size.width + 26, h = bLib.frame.size.height + 30;
-    CGFloat x0 = CGRectGetMinX(bLib.frame) - 13, x1 = CGRectGetMaxX(bCol.frame) + 13 - w;
+    // 3.8.8: smaller (just a bit wider and taller than a tab)
+    CGFloat w = bLib.frame.size.width + 6, h = bLib.frame.size.height + 12;
+    CGFloat x0 = CGRectGetMinX(bLib.frame) - 3, x1 = CGRectGetMaxX(bCol.frame) + 3 - w;
     CGFloat cy = CGRectGetMidY(bLib.frame);
     if (g.state == UIGestureRecognizerStateBegan || g.state == UIGestureRecognizerStateChanged) {
         CGRect r = CGRectMake(MAX(x0, MIN(x1, p.x - w / 2)), cy - h / 2, w, h);
