@@ -45,9 +45,11 @@ typedef struct {
 static PGLGUniforms PGLGLensPreset(void) {
     PGLGUniforms u; memset(&u, 0, sizeof(u));
     u.cornerRoundnessExponent = 2;
-    u.glassThickness = 6;
-    u.refractiveIndex = 1.1f;
-    u.dispersionStrength = 22;
+    // 3.8.2: tuned against iOS 26's tab bar lens: a wider bending band at the edge (content warps and splits into
+    // colour there) and a clear, slightly magnified middle
+    u.glassThickness = 13;
+    u.refractiveIndex = 1.38f;
+    u.dispersionStrength = 14;
     u.fresnelDistanceRange = 70;
     u.fresnelIntensity = 0;
     u.fresnelEdgeSharpness = 0;
@@ -59,7 +61,7 @@ static PGLGUniforms PGLGLensPreset(void) {
     u.glareDirectionOffset = -(float)M_PI / 4;
     return u;
 }
-static const double kLensSizeCoef = 1.1, kLensScaleCoef = 0.8;
+static const double kLensSizeCoef = 0.86, kLensScaleCoef = 1.0;   // 3.8.2: shows 86% of what is under it = ~1.16x magnified
 
 #pragma mark - renderer (shared device + pipeline)
 
@@ -324,6 +326,7 @@ static const double kLensSizeCoef = 1.1, kLensScaleCoef = 0.8;
     if (lifted) {
         if (_glass) {
             _glass.frame = self.bounds; _glass.layer.cornerRadius = _resting.layer.cornerRadius; _glass.alpha = 0;
+            _glass.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
             [self addSubview:_glass]; [_glass setRunning:YES];
         }
         [_pos removeAllObjects]; [_times removeAllObjects];
@@ -337,7 +340,10 @@ static const double kLensSizeCoef = 1.1, kLensScaleCoef = 0.8;
         [_pos removeAllObjects]; [_times removeAllObjects];
         _glass.frame = self.bounds;
         _resting.alpha = 0;
-        void (^a)(void) = ^{ self->_resting.alpha = 1; self->_glass.alpha = 0; if (along) along(); };
+        // 3.8.2: the glass shrinks with the lens (no oversized stale copy below it) and fades faster
+        void (^a)(void) = ^{ if (along) along(); self->_glass.frame = self.bounds; self->_resting.alpha = 1; };
+        if (animated) [UIView animateWithDuration:0.22 delay:0.05 options:UIViewAnimationOptionBeginFromCurrentState animations:^{ self->_glass.alpha = 0; } completion:nil];
+        else _glass.alpha = 0;
         void (^done)(BOOL) = ^(BOOL fin) { if (!fin || self->_lifted) return; [self->_glass setRunning:NO]; [self->_glass removeFromSuperview]; };
         if (animated) [UIView animateWithDuration:0.5 delay:0 usingSpringWithDamping:0.8 initialSpringVelocity:0 options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction animations:a completion:done];
         else { a(); done(YES); }
