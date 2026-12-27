@@ -223,10 +223,10 @@ static const double kLensSizeCoef = 0.78, kLensScaleCoef = 1.0;   // 3.8.2: show
         UIView *hide = self.hideWhileCapturing ?: self;
         BOOL was = hide.layer.hidden; hide.layer.hidden = YES;
         void (^cap)(BOOL) = self.capturing;
-        if (cap) cap(YES);
-        [root.layer renderInContext:ctx];
-        if (cap) cap(NO);
-        hide.layer.hidden = was;
+        // 3.8.6: always put everything back, even if rendering throws (it left the tab blank)
+        @try { if (cap) cap(YES); [root.layer renderInContext:ctx]; }
+        @catch (__unused id e) {}
+        @finally { if (cap) cap(NO); hide.layer.hidden = was; }
         CGContextRelease(ctx);
     }
     CVPixelBufferUnlockBaseAddress(_pixels, 0);

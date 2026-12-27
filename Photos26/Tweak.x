@@ -2285,9 +2285,10 @@ static void TintItemFrac(UIButton *b, CGFloat t) {
             };
             // the bar swells a little with the lens
             UIView *pill = nil;
-            for (UIView *v in c.subviews) if ([v isKindOfClass:[PGGlass class]] && CGRectContainsPoint(v.frame, bLib.center)) { pill = v; break; }
+            // the biggest glass under both tabs is the bar (not the selection highlight)
+            for (UIView *v in c.subviews) if ([v isKindOfClass:[PGGlass class]] && !v.hidden && v.alpha > 0.01 && CGRectContainsPoint(v.frame, bLib.center) && CGRectContainsPoint(v.frame, bCol.center) && (!pill || v.frame.size.width > pill.frame.size.width)) pill = v;
             if (pill) {
-                CGPoint P = CGPointMake(CGRectGetMidX(pill.frame), CGRectGetMidY(pill.frame)); CGFloat sc = 1.05;
+                CGPoint P = CGPointMake(CGRectGetMidX(pill.frame), CGRectGetMidY(pill.frame)); CGFloat sc = 1.06;
                 [UIView animateWithDuration:0.4 delay:0 usingSpringWithDamping:0.7 initialSpringVelocity:0 options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction animations:^{
                     for (UIView *v in @[pill, bLib, bCol, tl, tc]) {
                         CGPoint q = v.center;   // frame-based center (transform is identity here)
