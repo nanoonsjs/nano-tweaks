@@ -1,0 +1,338 @@
+// PGLiquidLens.m — Photos26
+//
+// An Objective-C port of LiquidLensView / LiquidGlassView / ZeroCopyBridge from "LiquidGlass" by Alexey Demin
+// (the Swift + Metal source nano supplied). The Metal shaders are compiled at runtime from PGLiquidShader.h.
+//
+// PGLiquidLens is the tab bar's selection lens: a soft resting pill that, when lifted, turns into real refracting
+// liquid glass (a Metal view that samples what's behind it), and squashes / stretches with the finger's acceleration.
+
+#import <UIKit/UIKit.h>
+#import <Metal/Metal.h>
+#import <MetalKit/MetalKit.h>
+#import <CoreVideo/CoreVideo.h>
+#import <simd/simd.h>
+#import "PGLiquidLens.h"
+#import "PGLiquidShader.h"
+
+#define PGLG_MAX_RECTS 16
+
+// Mirrors the Metal 'ShaderUniforms' exactly (same alignment rules as Swift's SIMD types)
+typedef struct {
+    simd_float2 resolution;
+    float contentsScale;
+    simd_float2 touchPoint;
+    float shapeMergeSmoothness;
+    float cornerRadius;
+    float cornerRoundnessExponent;
+    simd_float4 materialTint;
+    float glassThickness;
+    float refractiveIndex;
+    float dispersionStrength;
+    float fresnelDistanceRange;
+    float fresnelIntensity;
+    float fresnelEdgeSharpness;
+    float glareDistanceRange;
+    float glareAngleConvergence;
+    float glareOppositeSideBias;
+    float glareIntensity;
+    float glareEdgeSharpness;
+    float glareDirectionOffset;
+    int rectangleCount;
+    simd_float4 rectangles[PGLG_MAX_RECTS];
+} PGLGUniforms;
+
+// The ".lens" preset
+static PGLGUniforms PGLGLensPreset(void) {
+    PGLGUniforms u; memset(&u, 0, sizeof(u));
+    u.cornerRoundnessExponent = 2;
+    u.glassThickness = 6;
+    u.refractiveIndex = 1.1f;
+    u.dispersionStrength = 15;
+    u.fresnelDistanceRange = 70;
+    u.fresnelIntensity = 0;
+    u.fresnelEdgeSharpness = 0;
+    u.glareDistanceRange = 30;
+    u.glareAngleConvergence = 0.1f;
+    u.glareOppositeSideBias = 1;
+    u.glareIntensity = 0.1f;
+    u.glareEdgeSharpness = -0.1f;
+    u.glareDirectionOffset = -(float)M_PI / 4;
+    return u;
+}
+static const double kLensSizeCoef = 1.1, kLensScaleCoef = 0.8;
+
+#pragma mark - renderer (shared device + pipeline)
+
+@interface PGLGRenderer : NSObject
+@property (nonatomic, strong) id<MTLDevice> device;
+@property (nonatomic, strong) id<MTLRenderPipelineState> pipeline;
++ (instancetype)shared;
+@end
+@implementation PGLGRenderer
++ (instancetype)shared {
+    static PGLGRenderer *r; static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        PGLGRenderer *x = [PGLGRenderer new];
+        x.device = MTLCreateSystemDefaultDevice();
+        if (x.device) {
+            NSError *err = nil;
+            id<MTLLibrary> lib = [x.device newLibraryWithSource:kPGLiquidShaderSource options:nil error:&err];
+            id<MTLFunction> v = [lib newFunctionWithName:@"fullscreenQuad"], f = [lib newFunctionWithName:@"liquidGlassEffect"];
+            if (v && f) {
+                MTLRenderPipelineDescriptor *d = [MTLRenderPipelineDescriptor new];
+                d.vertexFunction = v; d.fragmentFunction = f;
+                d.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm;
+                x.pipeline = [x.device newRenderPipelineStateWithDescriptor:d error:&err];
+            }
+            if (!x.pipeline) NSLog(@"[Photos26] liquid glass shaders failed: %@", err);
+        }
+        r = x;
+    });
+    return r;
+}
+@end
+
+#pragma mark - backdrop / shadow helpers
+
+@interface PGLGBackdropView : UIView
+@end
+@implementation PGLGBackdropView
++ (Class)layerClass { return NSClassFromString(@"CABackdropLayer") ?: [CALayer class]; }
+- (instancetype)init {
+    if ((self = [super initWithFrame:CGRectZero])) {
+        self.userInteractionEnabled = NO;
+        @try {
+            [self.layer setValue:@NO forKey:@"layerUsesCoreImageFilters"];
+            [self.layer setValue:@YES forKey:@"windowServerAware"];
+            [self.layer setValue:[NSUUID UUID].UUIDString forKey:@"groupName"];
+        } @catch (__unused id e) {}
+    }
+    return self;
+}
+@end
+
+@interface PGLGShadowView : UIView
+@end
+@implementation PGLGShadowView
+- (instancetype)init {
+    if ((self = [super initWithFrame:CGRectZero])) {
+        self.userInteractionEnabled = NO; self.backgroundColor = UIColor.clearColor;
+        self.layer.compositingFilter = @"multiplyBlendMode";
+    }
+    return self;
+}
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    CGFloat r = 3.5, h = self.bounds.size.height;
+    UIBezierPath *p = [UIBezierPath bezierPathWithRoundedRect:CGRectInset(self.bounds, -1, -r / 2) cornerRadius:h / 2];
+    [p appendPath:[[UIBezierPath bezierPathWithRoundedRect:CGRectInset(self.bounds, 0, r / 2) cornerRadius:h / 2] bezierPathByReversingPath]];
+    self.layer.shadowPath = p.CGPath; self.layer.shadowRadius = r; self.layer.shadowOpacity = 0.2;
+    self.layer.shadowOffset = CGSizeMake(0, r + 2);
+}
+@end
+
+#pragma mark - the glass (MTKView)
+
+@interface PGLGView : MTKView <MTKViewDelegate>
+@end
+@implementation PGLGView {
+    PGLGUniforms _base;
+    id<MTLCommandQueue> _queue;
+    id<MTLBuffer> _uniforms;
+    CVMetalTextureCacheRef _cache;
+    CVPixelBufferRef _pixels;
+    CVMetalTextureRef _cvTexture;
+    id<MTLTexture> _background;
+    PGLGBackdropView *_backdrop;
+    PGLGShadowView *_shadow;
+}
+- (instancetype)initLens {
+    PGLGRenderer *r = [PGLGRenderer shared];
+    if (!r.pipeline) return nil;
+    if ((self = [super initWithFrame:CGRectZero device:r.device])) {
+        _base = PGLGLensPreset();
+        _queue = [r.device newCommandQueue];
+        _uniforms = [r.device newBufferWithLength:sizeof(PGLGUniforms) options:0];
+        CVMetalTextureCacheCreate(kCFAllocatorDefault, NULL, r.device, NULL, &_cache);
+        _backdrop = [PGLGBackdropView new];
+        _shadow = [PGLGShadowView new]; [self addSubview:_shadow];
+        self.colorPixelFormat = MTLPixelFormatBGRA8Unorm;
+        self.opaque = NO; self.layer.opaque = NO; self.backgroundColor = UIColor.clearColor;
+        self.userInteractionEnabled = NO;
+        self.delegate = self;
+        self.paused = YES; self.enableSetNeedsDisplay = NO;
+    }
+    return self;
+}
+- (void)dealloc {
+    if (_cvTexture) CFRelease(_cvTexture);
+    if (_pixels) CVPixelBufferRelease(_pixels);
+    if (_cache) CFRelease(_cache);
+    [_backdrop removeFromSuperview];
+}
+- (void)setRunning:(BOOL)on {
+    self.paused = !on;
+    if (!on) [_backdrop removeFromSuperview];
+}
+- (void)setupBufferW:(size_t)w h:(size_t)h {
+    if (w < 1 || h < 1) return;
+    if (_pixels && CVPixelBufferGetWidth(_pixels) == w && CVPixelBufferGetHeight(_pixels) == h) return;
+    if (_cvTexture) { CFRelease(_cvTexture); _cvTexture = NULL; }
+    if (_pixels) { CVPixelBufferRelease(_pixels); _pixels = NULL; }
+    NSDictionary *attrs = @{ (id)kCVPixelBufferMetalCompatibilityKey: @YES, (id)kCVPixelBufferCGImageCompatibilityKey: @YES, (id)kCVPixelBufferIOSurfacePropertiesKey: @{} };
+    if (CVPixelBufferCreate(kCFAllocatorDefault, w, h, kCVPixelFormatType_32BGRA, (__bridge CFDictionaryRef)attrs, &_pixels) != kCVReturnSuccess) return;
+    CVMetalTextureCacheCreateTextureFromImage(kCFAllocatorDefault, _cache, _pixels, NULL, MTLPixelFormatBGRA8Unorm, w, h, 0, &_cvTexture);
+}
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    CGFloat s = self.layer.contentsScale * kLensSizeCoef * kLensScaleCoef;
+    [self setupBufferW:(size_t)(self.bounds.size.width * s) h:(size_t)(self.bounds.size.height * s)];
+    _shadow.frame = self.bounds;
+}
+// what's behind: a backdrop layer under us, drawn into the shared pixel buffer (zero copy into the texture)
+- (void)capture {
+    UIView *sv = self.superview;
+    if (!sv || !_pixels || !_cvTexture) return;
+    CALayer *cur = self.layer.presentationLayer ?: self.layer;
+    CGRect f = [cur convertRect:cur.bounds toLayer:sv.layer];
+    CGSize cs = CGSizeMake(f.size.width * kLensSizeCoef, f.size.height * kLensSizeCoef);
+    _backdrop.frame = CGRectMake(CGRectGetMidX(f) - cs.width / 2, CGRectGetMidY(f) - cs.height / 2, cs.width, cs.height);
+    if (_backdrop.superview != sv) [sv insertSubview:_backdrop belowSubview:self];
+    CGFloat scale = self.layer.contentsScale * kLensScaleCoef;
+    CVPixelBufferLockBaseAddress(_pixels, 0);
+    void *data = CVPixelBufferGetBaseAddress(_pixels);
+    size_t w = CVPixelBufferGetWidth(_pixels), h = CVPixelBufferGetHeight(_pixels), bpr = CVPixelBufferGetBytesPerRow(_pixels);
+    CGColorSpaceRef cs2 = CGColorSpaceCreateDeviceRGB();
+    CGContextRef ctx = CGBitmapContextCreate(data, w, h, 8, bpr, cs2, kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little);
+    CGColorSpaceRelease(cs2);
+    if (ctx) {
+        CGContextClearRect(ctx, CGRectMake(0, 0, w, h));
+        CGContextScaleCTM(ctx, scale, scale);
+        UIGraphicsPushContext(ctx);
+        [_backdrop drawViewHierarchyInRect:_backdrop.bounds afterScreenUpdates:NO];
+        UIGraphicsPopContext();
+        CGContextRelease(ctx);
+    }
+    CVPixelBufferUnlockBaseAddress(_pixels, 0);
+    CVMetalTextureCacheFlush(_cache, 0);
+    _background = CVMetalTextureGetTexture(_cvTexture);
+}
+- (void)updateUniforms {
+    PGLGUniforms u = _base;
+    CGFloat sc = self.layer.contentsScale;
+    u.resolution = simd_make_float2(self.bounds.size.width * sc, self.bounds.size.height * sc);
+    u.contentsScale = sc;
+    u.shapeMergeSmoothness = 0.2f;
+    u.rectangleCount = 1;
+    u.rectangles[0] = simd_make_float4(0, 0, self.bounds.size.width, self.bounds.size.height);
+    u.cornerRadius = self.layer.cornerRadius;
+    memcpy(_uniforms.contents, &u, sizeof(u));
+}
+- (void)mtkView:(MTKView *)view drawableSizeWillChange:(CGSize)size {}
+- (void)drawInMTKView:(MTKView *)view {
+    [self updateUniforms];
+    @try { [self capture]; } @catch (__unused id e) {}
+    id<CAMetalDrawable> drawable = self.currentDrawable;
+    MTLRenderPassDescriptor *rp = self.currentRenderPassDescriptor;
+    if (!drawable || !rp) return;
+    rp.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 0);
+    rp.colorAttachments[0].loadAction = MTLLoadActionClear;
+    id<MTLCommandBuffer> cb = [_queue commandBuffer];
+    id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:rp];
+    [enc setRenderPipelineState:[PGLGRenderer shared].pipeline];
+    [enc setFragmentBuffer:_uniforms offset:0 atIndex:0];
+    if (_background) [enc setFragmentTexture:_background atIndex:0];
+    [enc drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
+    [enc endEncoding];
+    [cb presentDrawable:drawable];
+    [cb commit];
+}
+@end
+
+#pragma mark - the lens
+
+@implementation PGLiquidLens {
+    UIView *_resting;
+    PGLGView *_glass;
+    CADisplayLink *_link;
+    NSMutableArray<NSValue *> *_pos;   // (x, y) samples
+    NSMutableArray<NSNumber *> *_times;
+}
++ (BOOL)available { return [PGLGRenderer shared].pipeline != nil; }
+- (instancetype)initWithFrame:(CGRect)frame {
+    if ((self = [super initWithFrame:frame])) {
+        self.clipsToBounds = NO; self.userInteractionEnabled = NO;
+        _resting = [UIView new]; _resting.userInteractionEnabled = NO;
+        _resting.backgroundColor = [UIColor colorWithWhite:1 alpha:0.3];
+        _resting.layer.cornerCurve = kCACornerCurveContinuous;
+        [self addSubview:_resting];
+        _glass = [[PGLGView alloc] initLens];
+        _glass.alpha = 0;
+        _pos = [NSMutableArray array]; _times = [NSMutableArray array];
+    }
+    return self;
+}
+- (UIColor *)restingColor { return _resting.backgroundColor; }
+- (void)setRestingColor:(UIColor *)c { _resting.backgroundColor = c; }
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    _resting.frame = self.bounds;
+    _resting.layer.cornerRadius = MIN(self.bounds.size.width, self.bounds.size.height) / 2;
+    if (!_lifted) { _glass.frame = self.bounds; }
+    _glass.layer.cornerRadius = _resting.layer.cornerRadius;
+}
+- (void)setLifted:(BOOL)lifted animated:(BOOL)animated alongside:(void (^)(void))along {
+    if (lifted == _lifted) return;
+    _lifted = lifted;
+    if (lifted) {
+        if (_glass) {
+            _glass.frame = self.bounds; _glass.layer.cornerRadius = _resting.layer.cornerRadius; _glass.alpha = 0;
+            [self addSubview:_glass]; [_glass setRunning:YES];
+        }
+        [_pos removeAllObjects]; [_times removeAllObjects];
+        [_link invalidate]; _link = [CADisplayLink displayLinkWithTarget:self selector:@selector(track)];
+        [_link addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
+        void (^a)(void) = ^{ self->_resting.alpha = self->_glass ? 0 : 1; self->_glass.alpha = 1; if (along) along(); };
+        if (animated) [UIView animateWithDuration:0.4 delay:0 usingSpringWithDamping:0.7 initialSpringVelocity:0 options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction animations:a completion:nil];
+        else a();
+    } else {
+        [_link invalidate]; _link = nil;
+        [_pos removeAllObjects]; [_times removeAllObjects];
+        _glass.frame = self.bounds;
+        _resting.alpha = 0;
+        void (^a)(void) = ^{ self->_resting.alpha = 1; self->_glass.alpha = 0; if (along) along(); };
+        void (^done)(BOOL) = ^(BOOL fin) { if (!fin || self->_lifted) return; [self->_glass setRunning:NO]; [self->_glass removeFromSuperview]; };
+        if (animated) [UIView animateWithDuration:0.5 delay:0 usingSpringWithDamping:0.8 initialSpringVelocity:0 options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction animations:a completion:done];
+        else { a(); done(YES); }
+    }
+}
+// squash / stretch from the lens's average acceleration over the last 0.3s
+- (void)track {
+    CFTimeInterval now = CACurrentMediaTime();
+    CALayer *pl = self.layer.presentationLayer ?: self.layer;
+    [_pos addObject:[NSValue valueWithCGPoint:pl.position]]; [_times addObject:@(now)];
+    while (_times.count && now - _times.firstObject.doubleValue > 0.3) { [_times removeObjectAtIndex:0]; [_pos removeObjectAtIndex:0]; }
+    CGFloat acc = 0;
+    if (_pos.count >= 3) {
+        NSMutableArray *vx = [NSMutableArray array], *vy = [NSMutableArray array], *vt = [NSMutableArray array];
+        for (NSUInteger i = 1; i < _pos.count; i++) {
+            double dt = _times[i].doubleValue - _times[i - 1].doubleValue; if (dt <= 0) continue;
+            CGPoint a = _pos[i - 1].CGPointValue, b = _pos[i].CGPointValue;
+            [vx addObject:@((b.x - a.x) / dt)]; [vy addObject:@((b.y - a.y) / dt)];
+            [vt addObject:@((_times[i].doubleValue + _times[i - 1].doubleValue) / 2)];
+        }
+        double ax = 0, ay = 0; int n = 0;
+        for (NSUInteger i = 1; i < vx.count; i++) {
+            double dt = [vt[i] doubleValue] - [vt[i - 1] doubleValue]; if (dt <= 0) continue;
+            ax += ([vx[i] doubleValue] - [vx[i - 1] doubleValue]) / dt;
+            ay += ([vy[i] doubleValue] - [vy[i - 1] doubleValue]) / dt; n++;
+        }
+        if (n) acc = (ax - ay) / n;
+    }
+    CGFloat s = MAX(-0.3, MIN(0.3, acc * 0.00005));
+    CGSize b = self.bounds.size;
+    CGFloat w = b.width * (1 + s), h = b.height * (1 - s);
+    _glass.frame = CGRectMake((b.width - w) / 2, (b.height - h) / 2, w, h);
+}
+- (void)dealloc { [_link invalidate]; }
+@end

@@ -92,6 +92,7 @@
 #include "../shared/NanoGlass.h"
 #import <QuartzCore/QuartzCore.h>
 #import <AVFoundation/AVFoundation.h>
+#import "PGLiquidLens.h"
 #import <objc/runtime.h>
 #import <objc/message.h>
 // Light mode: clear frosted glass, dark icons. Dark mode: dark glass, white icons.
@@ -1528,13 +1529,6 @@ static BOOL gSegHasLast;
 static BOOL TabOwnsSeg(void);
 static void StyleSegBar(UIView *bar) {
     if (!gEnabled) return;
-    if (LGPresentNya() && !LGPresentLA()) {
-        // 3.7: with Liquid Glass it's their glass on Apple's own bar (ours on top made two)
-        for (UIView *s in bar.subviews) if ([s isKindOfClass:[PGGlass class]]) s.hidden = YES;
-        Unmask(bar); if (!bar.userInteractionEnabled) bar.userInteractionEnabled = YES;
-        if (gSegBar != bar) gSegBar = bar;
-        return;
-    }
     if (TabOwnsSeg() && [bar isKindOfClass:[UISegmentedControl class]]) {
         // 3.6: Years / Months / All live in the tab bar now: Apple's (and anything drawn on it) stays out of sight
         if (gSegBar != bar) gSegBar = bar;
@@ -1554,6 +1548,13 @@ static void StyleSegBar(UIView *bar) {
                 [q addObjectsFromArray:v.subviews]; }
         }
         for (UIView *s in bar.subviews) if ([s isKindOfClass:[PGGlass class]]) s.hidden = YES;
+        return;
+    }
+    if (LGPresentNya() && !LGPresentLA()) {
+        // 3.7: with Liquid Glass it's their glass on Apple's own bar (ours on top made two)
+        for (UIView *s in bar.subviews) if ([s isKindOfClass:[PGGlass class]]) s.hidden = YES;
+        Unmask(bar); if (!bar.userInteractionEnabled) bar.userInteractionEnabled = YES;
+        if (gSegBar != bar) gSegBar = bar;
         return;
     }
     static char kDropTap;
@@ -2138,7 +2139,6 @@ static BOOL LibSelected(void) {
     return tbc && gVCLib && tbc.selectedViewController == gVCLib;
 }
 static BOOL TabOwnsSeg(void) {
-    if (YES) return NO;   // 3.7: Apple's Years / Months bar stays (with Liquid Glass's glass)
     return gEnabled && gTab26 && !gInMessages && gTabBar.window && [gSegBar isKindOfClass:[UISegmentedControl class]];
 }
 // Apple's segment for one of ours: by its title, else its usual place
@@ -2191,53 +2191,38 @@ static void TintItem(UIButton *b, BOOL on);
 // 3.6.1: hold and slide across Library / Collections: the highlight follows the finger (like Liquid Glass's tab
 // bar) and lets go on the tab under it
 - (void)hover:(UILongPressGestureRecognizer *)g {
-    // 3.6.3: a lifted liquid glass lens (Liquid Glass's own glass when it's installed) that grows out of the selected
-    // tab, follows the finger with a stretch, magnifies what's under it, and drops into the tab you let go on
+    // 3.8: hold and slide: the selection lifts into real liquid glass (PGLiquidLens, a port of Alexey Demin's
+    // LiquidLensView), follows the finger with squash / stretch, and settles into the tab you let go on
     UIView *c = g.view;
-    UIView *hl = nil; UIButton *bLib = nil, *bCol = nil; PGGlass *lens = nil;
+    UIButton *bLib = nil, *bCol = nil; PGLiquidLens *lens = nil;
     for (UIView *v in c.subviews) {
-        if ([v.accessibilityIdentifier isEqualToString:@"tab_hl"]) hl = v;
         if ([v.accessibilityIdentifier isEqualToString:@"tab_lib"]) bLib = (UIButton *)v;
         if ([v.accessibilityIdentifier isEqualToString:@"tab_col"]) bCol = (UIButton *)v;
-        if ([v.accessibilityIdentifier isEqualToString:@"tab_lens"]) lens = (PGGlass *)v;
+        if ([v isKindOfClass:[PGLiquidLens class]]) lens = (PGLiquidLens *)v;
     }
-    if (!hl || !bLib || !bCol || gTabSeg) return;
-    if (!lens) { lens = [PGGlass new]; lens.accessibilityIdentifier = @"tab_lens"; lens.alpha = 0; [c addSubview:lens]; }
+    if (!lens || !bLib || !bCol || gTabSeg) return;
     CGPoint p = [g locationInView:c];
     UIButton *under = p.x < CGRectGetMaxX(bLib.frame) ? bLib : bCol;
-    CGFloat w = bLib.frame.size.width + 8, h = bLib.frame.size.height + 14;
-    CGFloat x0 = CGRectGetMinX(bLib.frame) - 4, x1 = CGRectGetMaxX(bCol.frame) + 4 - w;
+    CGFloat w = bLib.frame.size.width + 14, h = bLib.frame.size.height + 16;
+    CGFloat x0 = CGRectGetMinX(bLib.frame) - 7, x1 = CGRectGetMaxX(bCol.frame) + 7 - w;
     CGFloat cy = CGRectGetMidY(bLib.frame);
-    static CGFloat lastX;
-    if (g.state == UIGestureRecognizerStateBegan) {
-        UIButton *from = hl.alpha > 0.5 && CGRectGetMidX(hl.frame) > CGRectGetMaxX(bLib.frame) ? bCol : bLib;
-        lens.frame = CGRectInset(from.frame, 5, 5); [lens layoutIfNeeded]; lens.alpha = 1; lastX = p.x;
-        [c bringSubviewToFront:lens]; [c bringSubviewToFront:bLib]; [c bringSubviewToFront:bCol];
-        UIImpactFeedbackGenerator *hf = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleMedium]; [hf impactOccurred];
-    }
     if (g.state == UIGestureRecognizerStateBegan || g.state == UIGestureRecognizerStateChanged) {
-        CGFloat vx = p.x - lastX; lastX = p.x;
-        CGFloat stretch = MIN(0.22, fabs(vx) / 60.0);
         CGRect r = CGRectMake(MAX(x0, MIN(x1, p.x - w / 2)), cy - h / 2, w, h);
-        [UIView animateWithDuration:g.state == UIGestureRecognizerStateBegan ? 0.35 : 0.16 delay:0 usingSpringWithDamping:0.7 initialSpringVelocity:0 options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction animations:^{
-            lens.transform = CGAffineTransformIdentity; lens.frame = r; [lens layoutIfNeeded];
-            lens.transform = CGAffineTransformMakeScale(1 + stretch, 1 - stretch * 0.5);
-            hl.alpha = 0;
-            bLib.transform = under == bLib ? CGAffineTransformMakeScale(1.12, 1.12) : CGAffineTransformIdentity;
-            bCol.transform = under == bCol ? CGAffineTransformMakeScale(1.12, 1.12) : CGAffineTransformIdentity;
-        } completion:nil];
+        if (g.state == UIGestureRecognizerStateBegan) {
+            lens.alpha = 1;
+            [c bringSubviewToFront:lens];
+            [lens setLifted:YES animated:YES alongside:^{ lens.frame = r; [lens layoutIfNeeded]; }];
+            UIImpactFeedbackGenerator *hf = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleMedium]; [hf impactOccurred];
+        } else {
+            [UIView animateWithDuration:0.18 delay:0 usingSpringWithDamping:0.85 initialSpringVelocity:0 options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction animations:^{ lens.frame = r; [lens layoutIfNeeded]; } completion:nil];
+        }
         TintItem(bLib, under == bLib); TintItem(bCol, under == bCol);
         static __weak UIButton *last; if (last && last != under) { UISelectionFeedbackGenerator *s2 = [UISelectionFeedbackGenerator new]; [s2 selectionChanged]; } last = under;
         return;
     }
-    // let go: the lens drops into the tab under the finger
     CGRect to = CGRectInset(under.frame, 5, 5);
-    [UIView animateWithDuration:0.45 delay:0 usingSpringWithDamping:0.62 initialSpringVelocity:0.4 options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction animations:^{
-        lens.transform = CGAffineTransformIdentity; lens.frame = to; [lens layoutIfNeeded];
-        bLib.transform = CGAffineTransformIdentity; bCol.transform = CGAffineTransformIdentity;
-    } completion:^(BOOL d) {
-        [UIView animateWithDuration:0.2 animations:^{ lens.alpha = 0; }];
-    }];
+    [lens setLifted:NO animated:YES alongside:^{ lens.frame = to; [lens layoutIfNeeded]; }];
+    [c sendSubviewToBack:lens]; for (UIView *v in c.subviews) if ([v isKindOfClass:[PGGlass class]]) [c sendSubviewToBack:v];
     if (g.state == UIGestureRecognizerStateEnded) [self go:under == bLib ? gVCLib : gVCCol];
     else { UITabBar *tb = gTabBar; if (tb) LayoutTab26(tb, YES); }
 }
@@ -2321,9 +2306,7 @@ static void LayoutTab26(UITabBar *tb, BOOL animated) {
             if (im) { it.image = im; it.selectedImage = ims ?: im; }
         });
     }
-    // 3.7: the bar itself is Liquid Glass's (its own glass and hold-and-slide lens): Photos26 only changes the tabs
     if (gVCCol && ![gVCCol.tabBarItem.title isEqualToString:@"Collections"]) gVCCol.tabBarItem.title = @"Collections";
-    if (gTabBar == tb) { RemoveTab26(tb); gTabDebug = [NSString stringWithFormat:@"tabs=%lu (Liquid Glass's bar)", (unsigned long)tbc.viewControllers.count]; return; }
     // Apple's bar (and any glass drawn on it) out of sight
     for (UIView *s in tb.subviews) if (s.tag != TAB_TAG) Mask(s);
     PGPass *c = (PGPass *)[tb viewWithTag:TAB_TAG];
@@ -2347,6 +2330,9 @@ static void LayoutTab26(UITabBar *tb, BOOL animated) {
     if (!hl) { hl = [UIView new]; hl.accessibilityIdentifier = @"tab_hl"; hl.userInteractionEnabled = NO; hl.layer.cornerCurve = kCACornerCurveContinuous; [c insertSubview:hl aboveSubview:pill]; }
     if (!shl) { shl = [UIView new]; shl.accessibilityIdentifier = @"tab_shl"; shl.userInteractionEnabled = NO; shl.layer.cornerCurve = kCACornerCurveContinuous; [c insertSubview:shl aboveSubview:segG]; }
     UIColor *hlc = Dyn([UIColor colorWithWhite:0 alpha:0.08], [UIColor colorWithWhite:1 alpha:0.14]);
+    PGLiquidLens *lens = nil;
+    for (UIView *v in c.subviews) if ([v isKindOfClass:[PGLiquidLens class]]) lens = (PGLiquidLens *)v;
+    if (!lens) { lens = [[PGLiquidLens alloc] initWithFrame:CGRectZero]; [c insertSubview:lens aboveSubview:pill]; }
     hl.backgroundColor = hlc; shl.backgroundColor = hlc;
     UIButton *bLib = TabItem(c, @"tab_lib", @"photo.fill.on.rectangle.fill", @"Library", @selector(lib:));
     UIButton *bCol = TabItem(c, @"tab_col", @"rectangle.stack.fill", @"Collections", @selector(col:));
@@ -2389,6 +2375,7 @@ static void LayoutTab26(UITabBar *tb, BOOL animated) {
         UIButton *on = sel == gVCCol ? bCol : (sel == gVCLib ? bLib : nil);
         hl.alpha = (on && !seg) ? 1 : 0;
         if (on && !seg) { hl.frame = CGRectInset(on.frame, 5, 5); hl.layer.cornerRadius = hl.frame.size.height / 2; }
+        if (lens && !lens.lifted) { lens.frame = hl.frame; lens.alpha = hl.alpha; lens.restingColor = hlc; hl.alpha = 0; }
         TintItem(bLib, sel == gVCLib); TintItem(bCol, sel == gVCCol); TintItem(bSearch, sel == gVCSearch);
         // Years / Months / All
         UISegmentedControl *sc = (UISegmentedControl *)gSegBar;
@@ -2406,8 +2393,7 @@ static void LayoutTab26(UITabBar *tb, BOOL animated) {
     };
     if (animated) [UIView animateWithDuration:0.55 delay:0 usingSpringWithDamping:0.72 initialSpringVelocity:0.6 options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState animations:^{ apply(); [c layoutIfNeeded]; } completion:nil];
     else {
-        BOOL hovering = NO;
-        for (UIView *v in c.subviews) if ([v.accessibilityIdentifier isEqualToString:@"tab_lens"] && v.alpha > 0.01) hovering = YES;
+        BOOL hovering = lens.lifted;
         if (!pill.layer.animationKeys.count && !hovering) apply();
     }
     for (UIView *v in @[pill, sg, segG]) LGCompatRegister(v);
