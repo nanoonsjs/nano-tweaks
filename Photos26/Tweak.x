@@ -110,8 +110,11 @@ static UIColor *GIcon(void) { static UIColor *c; if (!c) c = Dyn(UIColor.blackCo
 #define BOTTOM_TAG 0x50473630
 #define TOP_TAG    0x50473631
 #define DEBUG_TAG  0x50473632
+#define TAB_TAG    0x50473633
+#define HEAD_TAG   0x50473634
 
 static BOOL gEnabled = YES, gTopBar = YES, gPlayer = YES, gDebug = NO, gLoop = YES;
+static BOOL gTab26 = YES;   // 3.6: iOS 26 tab bar + "Library" header + Years / Months / All in the bar while scrolling
 static BOOL gInMessages, gMessagesPref = YES;
 static BOOL gInCamera, gCameraPref = YES;
 static BOOL gFramePref = YES;
@@ -154,6 +157,10 @@ static void LoadPrefs(void) {
     gMessagesPref = PrefBool(f, @"messages", YES);
     gCameraPref = PrefBool(f, @"camera", YES);
     gFramePref = PrefBool(f, @"frame", YES);
+    gTab26 = PrefBool(f, @"tabbar26", YES);
+    // 3.6: with Liquid Glass (nya.lol) Photos26's own glass always wins (it is their glass, put in by Photos26):
+    // theirs under ours is hidden, so there's never two (the compatibility switch is for LiquidAss)
+    if (LGPresentNya() && !LGPresentLA()) gLGCompatOn = NO;
     gDeleteCardPref = NO;   // 3.5: the glass Delete card is gone: Apple's own delete sheet (works with any liquid glass tweak)
     if (gInMessages && !gInCamera && !gMessagesPref) gEnabled = NO;
     if (gInCamera && !gCameraPref) gEnabled = NO;
@@ -1097,21 +1104,21 @@ static void LayoutBottom(UIToolbar *tb) {
     for (UIBarButtonItem *it in tb.items) Mask(KV(it, @"view"));
 
     // Row geometry: centered on Apple's own button row.
-    CGFloat W = tb.bounds.size.width, D = 44, cy = 0; int cnt = 0;
+    CGFloat W = tb.bounds.size.width, D = 48, cy = 0; int cnt = 0;   // 3.6: iOS 26 sizes
     for (UIBarButtonItem *it in tb.items) { UIView *v = KV(it, @"view"); if (v.window) { cy += CGRectGetMidY([v convertRect:v.bounds toView:tb]); cnt++; } }
     cy = cnt ? round(cy / cnt) : 25;
-    CGFloat sideX = 18;
+    CGFloat sideX = 22;
 
     PGGlass *gl = GlassIn(c, @"share"), *gm = GlassIn(c, @"mid"), *gr = GlassIn(c, @"trash");
     SetFrame(gl, CGRectMake(sideX, cy - D / 2, D, D));
     SetFrame(gr, CGRectMake(W - sideX - D, cy - D / 2, D, D));
-    CGFloat mw = 150;
+    CGFloat mw = 168;
     SetFrame(gm, CGRectMake(round((W - mw) / 2), cy - D / 2, mw, D));
 
     PGButton *bShare = ButtonIn(c, @"share"), *bTrash = ButtonIn(c, @"trash");
     PGButton *bHeart = ButtonIn(c, @"heart"), *bInfo = ButtonIn(c, @"info"), *bEdit = ButtonIn(c, @"edit");
-    SetSym(bShare, @"square.and.arrow.up", 17);
-    SetSym(bTrash, @"trash", 17);
+    SetSym(bShare, @"square.and.arrow.up", 19);
+    SetSym(bTrash, @"trash", 19);
     BOOL fav = [ItemSymbolText(AppleItem(@"heart")) containsString:@"heart.fill"];
     SetSym(bHeart, fav ? @"heart.fill" : @"heart", 17);
     bHeart.tintColor = GIcon();
@@ -1387,6 +1394,7 @@ static void LayoutTop(UINavigationBar *nb) {
 static __weak UIView *gSegBar;
 static BOOL gSegShown = YES;
 static NSString *gSegDebug = @"-";
+static NSString *gTabDebug = @"-";
 #define SEG_SCALE 0.84
 
 static UILabel *FindLabel(UIView *root, NSString *text, int maxDepth) {
@@ -1517,8 +1525,17 @@ static BOOL gSegHasLast;
     for (UIView *s in bar.subviews) if ([s isKindOfClass:[PGGlass class]] && s != drop) { [s.layer addAnimation:sx forKey:@"jx"]; [s.layer addAnimation:sy forKey:@"jy"]; }
 }
 @end
+static BOOL TabOwnsSeg(void);
 static void StyleSegBar(UIView *bar) {
     if (!gEnabled) return;
+    if (TabOwnsSeg() && [bar isKindOfClass:[UISegmentedControl class]]) {
+        // 3.6: Years / Months / All live in the tab bar now: Apple's (and anything drawn on it) stays out of sight
+        if (gSegBar != bar) gSegBar = bar;
+        Mask(bar); HideSegBackdrop(bar);
+        if (bar.userInteractionEnabled) bar.userInteractionEnabled = NO;
+        for (UIView *s in bar.subviews) if ([s isKindOfClass:[PGGlass class]]) s.hidden = YES;
+        return;
+    }
     static char kDropTap;
     if (!objc_getAssociatedObject(bar, &kDropTap)) {
         objc_setAssociatedObject(bar, &kDropTap, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -1598,7 +1615,7 @@ static void StyleOverlayButton(UIView *b) {
         [b addSubview:x];
     }
     if (!d) {
-        d = [[UIImageView alloc] initWithImage:Sym(@"ellipsis", 21)]; d.accessibilityIdentifier = @"ovl_d";
+        d = [[UIImageView alloc] initWithImage:gTab26 ? Sym(@"line.3.horizontal.decrease", 20) : Sym(@"ellipsis", 21)]; d.accessibilityIdentifier = @"ovl_d";
         d.tintColor = GIcon(); d.contentMode = UIViewContentModeCenter; d.userInteractionEnabled = NO;
         [b addSubview:d];
     }
@@ -1680,7 +1697,7 @@ static void UpdateDebug(UIWindow *w) {
         l.clipsToBounds = YES;
         [w addSubview:l];
     }
-    NSString *text = [NSString stringWithFormat:@" Photos26 2.1.1 debug\n bottom: %@\n top: %@\n video: %@\n bg: %@\n strip: %@\n grid top: %@\n segments: %@\n last tap: %@", gBottomDebug, gTopDebug, gVideoDebug, gBgDebug, gFilmDebug, gGridDebug, gSegDebug, gForwardDebug];
+    NSString *text = [NSString stringWithFormat:@" Photos26 2.1.1 debug\n bottom: %@\n top: %@\n video: %@\n bg: %@\n strip: %@\n grid top: %@\n segments: %@\n tabs: %@ lgc=%d\n last tap: %@", gBottomDebug, gTopDebug, gVideoDebug, gBgDebug, gFilmDebug, gGridDebug, gSegDebug, gTabDebug, gLGCompatOn, gForwardDebug];
     if (![l.text isEqualToString:text]) l.text = text;
     CGFloat width = w.bounds.size.width - 24;
     CGSize sz = [l sizeThatFits:CGSizeMake(width, CGFLOAT_MAX)];
@@ -2078,6 +2095,311 @@ static void StartLink(void) {
     [gLink addToRunLoop:[NSRunLoop mainRunLoop] forMode:NSRunLoopCommonModes];
 }
 
+
+#pragma mark - iOS 26 tab bar (3.6)
+
+// Library + Collections in one glass pill, Search in its own circle on the right (For You is hidden). While the
+// library scrolls, the pill shrinks to a circle and Years / Months / All take the middle (like iOS 26), then it
+// comes back. All of it is Photos26's own (Apple's tab bar is hidden under it); the buttons switch Apple's tabs.
+static BOOL gTabSeg;                 // showing Years / Months / All
+static CFTimeInterval gTabSegUntil;
+static __weak UITabBar *gTabBar;
+static __weak UIViewController *gVCLib, *gVCCol, *gVCSearch;
+static void LayoutTab26(UITabBar *tb, BOOL animated);
+
+static UITabBarController *TabCtl(UITabBar *tb) {
+    id d = tb.delegate;
+    if ([d isKindOfClass:[UITabBarController class]]) return d;
+    for (UIResponder *r = tb; r; r = r.nextResponder) if ([r isKindOfClass:[UITabBarController class]]) return (UITabBarController *)r;
+    return nil;
+}
+static BOOL LibSelected(void) {
+    UITabBar *tb = gTabBar; UITabBarController *tbc = TabCtl(tb);
+    return tbc && gVCLib && tbc.selectedViewController == gVCLib;
+}
+static BOOL TabOwnsSeg(void) {
+    return gEnabled && gTab26 && !gInMessages && gTabBar.window && [gSegBar isKindOfClass:[UISegmentedControl class]];
+}
+// Apple's segment for one of ours: by its title, else its usual place
+static NSInteger SegIndex(UISegmentedControl *sc, NSString *mine) {
+    NSArray *want = [mine isEqualToString:@"Years"] ? @[@"years"] : [mine isEqualToString:@"Months"] ? @[@"months"] : @[@"all photos", @"all"];
+    for (NSInteger i = 0; i < sc.numberOfSegments; i++) { NSString *t = [sc titleForSegmentAtIndex:i].lowercaseString; if (t && [want containsObject:t]) return i; }
+    NSInteger fb = [mine isEqualToString:@"Years"] ? 0 : [mine isEqualToString:@"Months"] ? 1 : sc.numberOfSegments - 1;
+    return fb < sc.numberOfSegments ? fb : -1;
+}
+static void TabScrolled(void) {
+    if (!LibSelected()) return;
+    gTabSegUntil = CACurrentMediaTime() + 2.2;
+    if (!gTabSeg) { gTabSeg = YES; UITabBar *tb = gTabBar; if (tb) LayoutTab26(tb, YES); }
+}
+
+@interface PGTabTarget : NSObject
++ (instancetype)shared;
+@end
+@implementation PGTabTarget
++ (instancetype)shared { static PGTabTarget *t; static dispatch_once_t o; dispatch_once(&o, ^{ t = [PGTabTarget new]; }); return t; }
+- (void)go:(UIViewController *)vc {
+    UITabBar *tb = gTabBar; UITabBarController *tbc = TabCtl(tb);
+    if (!tbc || !vc || ![tbc.viewControllers containsObject:vc]) return;
+    id<UITabBarControllerDelegate> d = tbc.delegate;
+    BOOL ok = YES;
+    if ([d respondsToSelector:@selector(tabBarController:shouldSelectViewController:)]) ok = [d tabBarController:tbc shouldSelectViewController:vc];
+    if (!ok) return;
+    tbc.selectedViewController = vc;
+    if ([d respondsToSelector:@selector(tabBarController:didSelectViewController:)]) [d tabBarController:tbc didSelectViewController:vc];
+    if (vc != gVCLib && gTabSeg) gTabSeg = NO;
+    LayoutTab26(tb, YES);
+}
+- (void)lib:(UIButton *)b { [self go:gVCLib]; }
+- (void)col:(UIButton *)b { [self go:gVCCol]; }
+- (void)search:(UIButton *)b { [self go:gVCSearch]; }
+- (void)seg:(UIButton *)b {
+    UISegmentedControl *sc = (UISegmentedControl *)gSegBar;
+    if (![sc isKindOfClass:[UISegmentedControl class]]) return;
+    NSInteger i = SegIndex(sc, b.accessibilityIdentifier);
+    if (i < 0) return;
+    gTabSegUntil = CACurrentMediaTime() + 2.5;
+    if (sc.selectedSegmentIndex != i) { sc.selectedSegmentIndex = i; [sc sendActionsForControlEvents:UIControlEventValueChanged]; }
+    UITabBar *tb = gTabBar; if (tb) LayoutTab26(tb, YES);
+}
+- (void)touched:(UIButton *)b { if (gTabSeg) gTabSegUntil = CACurrentMediaTime() + 2.5; }
+@end
+
+static UIButton *TabItem(UIView *c, NSString *ident, NSString *sym, NSString *title, SEL action) {
+    for (UIView *v in c.subviews) if ([v isKindOfClass:[UIButton class]] && [v.accessibilityIdentifier isEqualToString:ident]) return (UIButton *)v;
+    UIButton *b = [UIButton buttonWithType:UIButtonTypeCustom];
+    b.accessibilityIdentifier = ident;
+    UIImageView *iv = [[UIImageView alloc] initWithImage:[[UIImage systemImageNamed:sym withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:title ? 21 : 22 weight:UIImageSymbolWeightSemibold]] imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate]];
+    iv.tag = 1; iv.contentMode = UIViewContentModeCenter; iv.userInteractionEnabled = NO;
+    [b addSubview:iv];
+    if (title) {
+        UILabel *l = [UILabel new]; l.tag = 2; l.text = title; l.textAlignment = NSTextAlignmentCenter; l.userInteractionEnabled = NO;
+        l.font = [UIFont systemFontOfSize:11 weight:UIFontWeightSemibold];
+        [b addSubview:l];
+    }
+    [b addTarget:[PGTabTarget shared] action:action forControlEvents:UIControlEventTouchUpInside];
+    [b addTarget:[PGTabTarget shared] action:@selector(touched:) forControlEvents:UIControlEventTouchDown];
+    [c addSubview:b];
+    return b;
+}
+static void PlaceItem(UIButton *b, CGRect r, BOOL showTitle) {
+    b.frame = r;
+    UIImageView *iv = [b viewWithTag:1]; UILabel *l = (UILabel *)[b viewWithTag:2];
+    if (l && showTitle) {
+        iv.frame = CGRectMake(0, r.size.height / 2 - 20, r.size.width, 26);
+        l.frame = CGRectMake(0, r.size.height / 2 + 7, r.size.width, 14);
+        l.alpha = 1;
+    } else { iv.frame = b.bounds; l.frame = CGRectMake(0, r.size.height / 2 + 7, r.size.width, 14); l.alpha = 0; }
+}
+static void TintItem(UIButton *b, BOOL on) {
+    UIColor *c = on ? [UIColor systemBlueColor] : GIcon();
+    UIImageView *iv = [b viewWithTag:1]; UILabel *l = (UILabel *)[b viewWithTag:2];
+    if (![iv.tintColor isEqual:c]) iv.tintColor = c;
+    if (l && ![l.textColor isEqual:c]) l.textColor = c;
+}
+
+static void RemoveTab26(UITabBar *tb) {
+    UIView *c = [tb viewWithTag:TAB_TAG];
+    if (!c) return;
+    [c removeFromSuperview];
+    for (UIView *s in tb.subviews) Unmask(s);
+}
+static void LayoutTab26(UITabBar *tb, BOOL animated) {
+    UITabBarController *tbc = TabCtl(tb);
+    if (!gEnabled || !gTab26 || gInMessages || !tbc || tb.bounds.size.width < 200) { RemoveTab26(tb); return; }
+    gTabBar = tb;
+    // which tab is which (once): Library, For You, Albums, Search
+    if (!gVCLib) {
+        NSArray *vcs = tbc.viewControllers;
+        for (UIViewController *vc in vcs) {
+            NSString *t = (vc.tabBarItem.title ?: @"").lowercaseString;
+            if ([t isEqualToString:@"library"] || [t isEqualToString:@"photos"]) gVCLib = vc;
+            else if ([t isEqualToString:@"albums"] || [t isEqualToString:@"collections"]) gVCCol = vc;
+            else if ([t isEqualToString:@"search"]) gVCSearch = vc;
+        }
+        if (vcs.count == 4) { if (!gVCLib) gVCLib = vcs[0]; if (!gVCCol) gVCCol = vcs[2]; if (!gVCSearch) gVCSearch = vcs[3]; }
+        if (!gVCLib && vcs.count) gVCLib = vcs[0];
+    }
+    // For You goes (once Photos has set its tabs up)
+    if (gVCLib && gVCCol && tbc.viewControllers.count > 3 && !objc_getAssociatedObject(tbc, kStyled)) {
+        objc_setAssociatedObject(tbc, kStyled, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        __weak UITabBarController *wt = tbc;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            UITabBarController *t = wt; if (!t) return;
+            NSMutableArray *keep = [NSMutableArray array];
+            for (UIViewController *vc in t.viewControllers) if (vc == gVCLib || vc == gVCCol || vc == gVCSearch) [keep addObject:vc];
+            if (keep.count >= 2 && keep.count < t.viewControllers.count) {
+                UIViewController *sel = t.selectedViewController;
+                @try { t.viewControllers = keep; if ([keep containsObject:sel]) t.selectedViewController = sel; } @catch (__unused id e) {}
+            }
+            gVCCol.tabBarItem.title = @"Collections";
+        });
+    }
+    // Apple's bar (and any glass drawn on it) out of sight
+    for (UIView *s in tb.subviews) if (s.tag != TAB_TAG) Mask(s);
+    PGPass *c = (PGPass *)[tb viewWithTag:TAB_TAG];
+    if (!c) { c = [PGPass new]; c.tag = TAB_TAG; [tb addSubview:c]; }
+    if (tb.subviews.lastObject != c) [tb bringSubviewToFront:c];
+    if (tb.clipsToBounds) tb.clipsToBounds = NO;
+    c.frame = tb.bounds;
+    CGFloat W = tb.bounds.size.width, H = tb.bounds.size.height, row = 60, side = 20;
+    CGFloat bottom = H - (tb.safeAreaInsets.bottom > 0 ? 22 : 8), y = bottom - row;
+    BOOL seg = gTabSeg && LibSelected() && TabOwnsSeg();
+    UIViewController *sel = tbc.selectedViewController;
+
+    PGGlass *pill = GlassIn(c, @"tab_pill"), *sg = GlassIn(c, @"tab_search"), *segG = GlassIn(c, @"tab_seg");
+    UIView *hl = nil, *shl = nil;
+    for (UIView *v in c.subviews) { if ([v.accessibilityIdentifier isEqualToString:@"tab_hl"]) hl = v; if ([v.accessibilityIdentifier isEqualToString:@"tab_shl"]) shl = v; }
+    if (!hl) { hl = [UIView new]; hl.accessibilityIdentifier = @"tab_hl"; hl.userInteractionEnabled = NO; hl.layer.cornerCurve = kCACornerCurveContinuous; [c insertSubview:hl aboveSubview:pill]; }
+    if (!shl) { shl = [UIView new]; shl.accessibilityIdentifier = @"tab_shl"; shl.userInteractionEnabled = NO; shl.layer.cornerCurve = kCACornerCurveContinuous; [c insertSubview:shl aboveSubview:segG]; }
+    UIColor *hlc = Dyn([UIColor colorWithWhite:0 alpha:0.08], [UIColor colorWithWhite:1 alpha:0.14]);
+    hl.backgroundColor = hlc; shl.backgroundColor = hlc;
+    UIButton *bLib = TabItem(c, @"tab_lib", @"photo.fill.on.rectangle.fill", @"Library", @selector(lib:));
+    UIButton *bCol = TabItem(c, @"tab_col", @"rectangle.stack.fill", @"Collections", @selector(col:));
+    UIButton *bSearch = TabItem(c, @"tab_srch", @"magnifyingglass", nil, @selector(search:));
+    NSArray *names = @[@"Years", @"Months", @"All"];
+    NSMutableArray *segBs = [NSMutableArray array];
+    for (NSString *n in names) {
+        UIButton *b = nil;
+        for (UIView *v in c.subviews) if ([v isKindOfClass:[UIButton class]] && [v.accessibilityIdentifier isEqualToString:n]) b = (UIButton *)v;
+        if (!b) {
+            b = [UIButton buttonWithType:UIButtonTypeCustom]; b.accessibilityIdentifier = n;
+            [b setTitle:n forState:UIControlStateNormal];
+            b.titleLabel.font = [UIFont systemFontOfSize:15 weight:UIFontWeightSemibold];
+            [b addTarget:[PGTabTarget shared] action:@selector(seg:) forControlEvents:UIControlEventTouchUpInside];
+            [c addSubview:b];
+        }
+        [b setTitleColor:GIcon() forState:UIControlStateNormal];
+        [segBs addObject:b];
+    }
+    bCol.hidden = !gVCCol; bSearch.hidden = sg.hidden = !gVCSearch;
+
+    CGFloat pillW = round(MIN(230, (W - side * 2 - row - 14) * 0.64));
+    CGRect pillR = seg ? CGRectMake(side, y, row, row) : CGRectMake(side, y, pillW, row);
+    CGRect searchR = CGRectMake(W - side - row, y, row, row);
+    CGRect segR = CGRectMake(side + row + 10, y, W - side * 2 - row * 2 - 20, row);
+    CGFloat half = pillW / 2;
+    void (^apply)(void) = ^{
+        SetFrame(pill, pillR);
+        SetFrame(sg, searchR); bSearch.frame = searchR;
+        if (seg) {
+            PlaceItem(bLib, pillR, NO);
+            PlaceItem(bCol, CGRectMake(side + half, y, half, row), YES); bCol.alpha = 0;
+            SetFrame(segG, segR); segG.alpha = 1;
+        } else {
+            PlaceItem(bLib, CGRectMake(side, y, half, row), YES);
+            PlaceItem(bCol, CGRectMake(side + half, y, half, row), YES); bCol.alpha = gVCCol ? 1 : 0;
+            SetFrame(segG, CGRectInset(pillR, 20, 6)); segG.alpha = 0;
+        }
+        // which tab is on
+        UIButton *on = sel == gVCCol ? bCol : (sel == gVCLib ? bLib : nil);
+        hl.alpha = (on && !seg) ? 1 : 0;
+        if (on && !seg) { hl.frame = CGRectInset(on.frame, 5, 5); hl.layer.cornerRadius = hl.frame.size.height / 2; }
+        TintItem(bLib, sel == gVCLib); TintItem(bCol, sel == gVCCol); TintItem(bSearch, sel == gVCSearch);
+        // Years / Months / All
+        UISegmentedControl *sc = (UISegmentedControl *)gSegBar;
+        NSInteger cur = [sc isKindOfClass:[UISegmentedControl class]] ? sc.selectedSegmentIndex : -1;
+        CGFloat sw = segR.size.width / names.count;
+        UIButton *segOn = nil;
+        for (NSUInteger i = 0; i < segBs.count; i++) {
+            UIButton *b = segBs[i];
+            CGRect br = seg ? CGRectMake(segR.origin.x + sw * i, y, sw, row) : CGRectMake(CGRectGetMidX(pillR) - 30, y, 60, row);
+            b.frame = br; b.alpha = seg ? 1 : 0; b.userInteractionEnabled = seg;
+            if ([sc isKindOfClass:[UISegmentedControl class]] && SegIndex(sc, names[i]) == cur) segOn = b;
+        }
+        shl.alpha = (seg && segOn) ? 1 : 0;
+        if (segOn) { shl.frame = CGRectInset(segOn.frame, 4, 6); shl.layer.cornerRadius = shl.frame.size.height / 2; }
+    };
+    if (animated) [UIView animateWithDuration:0.55 delay:0 usingSpringWithDamping:0.72 initialSpringVelocity:0.6 options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState animations:^{ apply(); [c layoutIfNeeded]; } completion:nil];
+    else if (!pill.layer.animationKeys.count) apply();
+    for (UIView *v in @[pill, sg, segG]) LGCompatRegister(v);
+    gTabDebug = [NSString stringWithFormat:@"tabs=%lu sel=%@ seg=%d own=%d", (unsigned long)tbc.viewControllers.count, sel.tabBarItem.title, seg, TabOwnsSeg()];
+}
+
+// "Library" and the number of items at the top (the date range while scrolling), in place of Photos' date title
+static NSInteger gItemCount = -1;
+static void RefreshCount(void) {
+    static CFTimeInterval last;
+    if (gItemCount >= 0 && CACurrentMediaTime() - last < 20) return;
+    last = CACurrentMediaTime();
+    Class PH = NSClassFromString(@"PHAsset"); if (!PH) return;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        NSInteger n = -1;
+        @try {
+            id r = ((id (*)(id, SEL, id))objc_msgSend)(PH, NSSelectorFromString(@"fetchAssetsWithOptions:"), nil);
+            if (r) n = ((NSInteger (*)(id, SEL))objc_msgSend)(r, @selector(count));
+        } @catch (__unused id e) {}
+        dispatch_async(dispatch_get_main_queue(), ^{ if (n >= 0) gItemCount = n; });
+    });
+}
+static __weak UILabel *gHeadTitle, *gHeadSub;
+static void RemoveHeader(void) {
+    UILabel *t = gHeadTitle, *s = gHeadSub;
+    [[t.superview viewWithTag:HEAD_TAG] removeFromSuperview]; [[t.superview viewWithTag:HEAD_TAG + 1] removeFromSuperview];
+    Unmask(t); Unmask(s);
+    gHeadTitle = nil; gHeadSub = nil;
+}
+static void StyleHeader26(UIWindow *w) {
+    UIViewController *lib = gVCLib;
+    if (!gEnabled || !gTab26 || !w || !LibSelected() || HasScrubber(w) || !lib.isViewLoaded) { RemoveHeader(); return; }
+    RefreshCount();
+    UILabel *title = gHeadTitle;
+    if (!title.window || title.window != w) {
+        title = nil;
+        NSMutableArray *q = [NSMutableArray arrayWithObject:lib.view]; int n = 0;
+        while (q.count && n++ < 3000) {
+            UIView *v = q.firstObject; [q removeObjectAtIndex:0];
+            if (v.hidden || v.alpha < 0.05 || [v isKindOfClass:[UICollectionViewCell class]] || v.tag == HEAD_TAG) continue;
+            if ([v isKindOfClass:[UILabel class]] && ((UILabel *)v).text.length && ((UILabel *)v).font.pointSize >= 24) {
+                CGRect r = [v convertRect:v.bounds toView:nil];
+                if (r.origin.y < 230 && r.origin.x < 60) { title = (UILabel *)v; break; }
+            }
+            [q addObjectsFromArray:v.subviews];
+        }
+        if (!title) return;
+        // the line under it
+        UILabel *sub = nil; CGRect tr = [title convertRect:title.bounds toView:nil];
+        NSMutableArray *q2 = [NSMutableArray arrayWithObject:title.superview.superview ?: title.superview]; int n2 = 0;
+        while (q2.count && n2++ < 400) {
+            UIView *v = q2.firstObject; [q2 removeObjectAtIndex:0];
+            if (v != title && [v isKindOfClass:[UILabel class]] && v.tag != HEAD_TAG + 1) {
+                CGRect r = [v convertRect:v.bounds toView:nil];
+                if (r.origin.y >= CGRectGetMaxY(tr) - 6 && r.origin.y < CGRectGetMaxY(tr) + 40 && fabs(r.origin.x - tr.origin.x) < 24) { sub = (UILabel *)v; break; }
+            }
+            [q2 addObjectsFromArray:v.subviews];
+        }
+        gHeadTitle = title; gHeadSub = sub;
+    }
+    UILabel *sub = gHeadSub;
+    Mask(title); if (sub) Mask(sub);
+    UIView *host = title.superview;
+    UILabel *mt = (UILabel *)[host viewWithTag:HEAD_TAG], *ms = (UILabel *)[host viewWithTag:HEAD_TAG + 1];
+    if (!mt) { mt = [UILabel new]; mt.tag = HEAD_TAG; mt.text = @"Library"; mt.font = [UIFont systemFontOfSize:34 weight:UIFontWeightBold]; mt.userInteractionEnabled = NO; [host addSubview:mt]; }
+    if (!ms) { ms = [UILabel new]; ms.tag = HEAD_TAG + 1; ms.font = [UIFont systemFontOfSize:17 weight:UIFontWeightSemibold]; ms.userInteractionEnabled = NO; [host addSubview:ms]; }
+    mt.textColor = title.textColor ?: GIcon(); ms.textColor = mt.textColor;
+    mt.layer.shadowColor = title.layer.shadowColor; mt.layer.shadowOpacity = title.layer.shadowOpacity; mt.layer.shadowRadius = title.layer.shadowRadius; mt.layer.shadowOffset = title.layer.shadowOffset;
+    ms.layer.shadowColor = title.layer.shadowColor; ms.layer.shadowOpacity = title.layer.shadowOpacity; ms.layer.shadowRadius = title.layer.shadowRadius; ms.layer.shadowOffset = title.layer.shadowOffset;
+    NSString *line;
+    if (gTabSeg) line = title.text ?: @"";
+    else if (gItemCount >= 0) { NSNumberFormatter *nf = [NSNumberFormatter new]; nf.numberStyle = NSNumberFormatterDecimalStyle; line = [NSString stringWithFormat:@"%@ Items", [nf stringFromNumber:@(gItemCount)]]; }
+    else line = sub.text ?: @"";
+    if (![ms.text isEqualToString:line]) ms.text = line;
+    CGRect tf = title.frame;
+    CGSize ts = [mt sizeThatFits:CGSizeMake(400, 60)];
+    CGRect mtf = CGRectMake(tf.origin.x, CGRectGetMidY(tf) - ts.height / 2 - 4, ts.width, ts.height);
+    if (!CGRectEqualToRect(mt.frame, mtf)) mt.frame = mtf;
+    CGRect msf = CGRectMake(tf.origin.x, CGRectGetMaxY(mtf) - 2, 320, 22);
+    if (!CGRectEqualToRect(ms.frame, msf)) ms.frame = msf;
+    if (host.clipsToBounds) host.clipsToBounds = NO;
+}
+static void TabTick(UIWindow *w) {
+    if (gLGCompatOn && LGPresentNya() && !LGPresentLA()) gLGCompatOn = NO;   // Liquid Glass loaded after us
+    if (gTabSeg && CACurrentMediaTime() > gTabSegUntil) { gTabSeg = NO; UITabBar *tb = gTabBar; if (tb) LayoutTab26(tb, YES); }
+    else if (gTabSeg && !LibSelected()) { gTabSeg = NO; UITabBar *tb = gTabBar; if (tb) LayoutTab26(tb, YES); }
+    else if (gTabBar) { UITabBar *tb = gTabBar; if (!tb.layer.animationKeys.count) LayoutTab26(tb, NO); }
+    @try { StyleHeader26(w); } @catch (__unused id e) {}
+}
+
 #pragma mark - hooks
 
 // Recently Deleted: Delete / Recover are Apple's text buttons on our glass. The card comes out of the glass
@@ -2170,6 +2492,7 @@ static UIView *TextModeAnchor(UIAlertController *a) {
     UIView *bar = gSegBar;
     if (!gEnabled || !bar || bar.window != self.window || self.bounds.size.height < 400) return;
     if (!(self.isDragging || self.isDecelerating)) return;
+    if (TabOwnsSeg()) { TabScrolled(); return; }
     static CGFloat run;
     CGFloat dy = o.y - before;
     if ((dy > 0) != (run > 0)) run = 0;
@@ -2226,6 +2549,23 @@ static UIView *TextModeAnchor(UIAlertController *a) {
     return %orig;
 }
 %end
+%end
+
+%hook UITabBar
+- (void)layoutSubviews {
+    %orig;
+    if (gInMessages) return;
+    @try { LayoutTab26(self, NO); } @catch (__unused id e) {}
+}
+- (UIView *)hitTest:(CGPoint)p withEvent:(UIEvent *)e {
+    UIView *c = [self viewWithTag:TAB_TAG];
+    if (c && !c.hidden && !self.hidden && self.alpha > 0.01) {
+        UIView *h = [c hitTest:[self convertPoint:p toView:c] withEvent:e];
+        if (h) return h;
+        if (CGRectContainsPoint(self.bounds, p)) return nil;   // Apple's own buttons are under ours: never pressed
+    }
+    return %orig;
+}
 %end
 
 %hook UINavigationBar
@@ -2298,7 +2638,7 @@ static void InitMain(void) { static BOOL done; if (done) return; done = YES; %in
             UIWindow *key = nil;
             for (UIScene *s in UIApplication.sharedApplication.connectedScenes)
                 if ([s isKindOfClass:[UIWindowScene class]]) for (UIWindow *w in ((UIWindowScene *)s).windows) if (w.isKeyWindow) key = w;
-            @try { StyleGridTop(key); StyleSegments(key); } @catch (__unused id e) {}
+            @try { StyleGridTop(key); StyleSegments(key); TabTick(key); } @catch (__unused id e) {}
         }];
     });
     // Photos' own classes load late on a cold start (right after a reboot it's

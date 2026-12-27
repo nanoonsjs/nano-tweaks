@@ -139,6 +139,28 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>footerText</key>
+			<string>iOS 26 Library: Library and Collections in one glass pill with Search on its own on the right (For You is hidden), "Library" with the number of items at the top, and Years / Months / All in the bar while you scroll. Reopen Photos after changing.</string>
+			<key>label</key>
+			<string>Library</string>
+		</dict>
+		<dict>
+			<key>PostNotification</key>
+			<string>com.user.photos26/prefschanged</string>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<true/>
+			<key>defaults</key>
+			<string>com.user.photos26</string>
+			<key>key</key>
+			<string>tabbar26</string>
+			<key>label</key>
+			<string>iOS 26 Tab Bar</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>footerText</key>
 			<string>For the Liquid (Gl)ass tweak. On: where LiquidAss draws its glass buttons (like back buttons), Photos26's own glass steps aside so only LiquidAss's shows. Off: Photos26's glass shows there and LiquidAss's under it is hidden. Reopen the app after changing.</string>
 			<key>label</key>
 			<string>LiquidAss</string>
