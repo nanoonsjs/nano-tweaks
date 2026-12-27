@@ -1060,6 +1060,21 @@ static void SettleEntry(UIView *entry) {
     // 2.3.2: no nudging on top of that any more: it fought Messages' own layout while typing (the bar jumped up and
     // down with each letter) and while holding the + (the + jumped and the bar went away)
 }
+// 2.3.4: the keyboard grows (word suggestions coming up) without the message bar laying out again: the box is
+// placed again whenever the keyboard changes size
+static void WatchKeyboard(void) {
+    static BOOL on; if (on) return; on = YES;
+    void (^again)(NSNotification *) = ^(NSNotification *n) {
+        static const double ds[3] = {0.0, 0.12, 0.35};
+        for (int i = 0; i < 3; i++) {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(ds[i] * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                UIView *e = gEntry; if (e.window) { @try { StyleEntry(e); } @catch (__unused id x) {} }
+            });
+        }
+    };
+    [[NSNotificationCenter defaultCenter] addObserverForName:UIKeyboardDidChangeFrameNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:again];
+    [[NSNotificationCenter defaultCenter] addObserverForName:UIKeyboardDidShowNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:again];
+}
 static BOOL gSettleQueued;
 static void QueueSettle(UIView *entry) {
     if (gSettleQueued) return; gSettleQueued = YES;
@@ -1585,7 +1600,7 @@ static void EntryLayout(UIView *self, SEL _cmd) {
     if (!gOn && ![self viewWithTag:PLUS_TAG]) return;
     if (!self.window) { if (self.bounds.size.height > 400 && gBarOn) StyleSpare(self); return; }
     @try { StyleEntry(self); } @catch (__unused id e) {}
-    if (self.window) QueueSettle(self);
+    if (self.window) { QueueSettle(self); WatchKeyboard(); }
     @try { RecAttach(self); } @catch (__unused id e) {}
 }
 
