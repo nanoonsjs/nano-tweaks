@@ -205,7 +205,11 @@ static const double kLensSizeCoef = 1.1, kLensScaleCoef = 0.8;
     CGContextRef ctx = CGBitmapContextCreate(CVPixelBufferGetBaseAddress(_pixels), w, h, 8, bpr, csp, kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little);
     CGColorSpaceRelease(csp);
     if (ctx) {
-        CGContextClearRect(ctx, CGRectMake(0, 0, w, h));
+        // the bar's own colour underneath (its glass doesn't render this way): the lens is solid, so the real icons
+        // under it don't show through next to their refracted copies
+        BOOL dark = self.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark;
+        CGContextSetFillColorWithColor(ctx, [UIColor colorWithWhite:dark ? 0.16 : 0.96 alpha:1].CGColor);
+        CGContextFillRect(ctx, CGRectMake(0, 0, w, h));
         // no flip: the shader's uv runs bottom-up, so the unflipped (upside-down in memory) render is what it wants
         CGContextScaleCTM(ctx, scale, scale);
         CGContextTranslateCTM(ctx, -cap.origin.x, -cap.origin.y);
