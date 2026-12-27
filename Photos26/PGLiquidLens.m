@@ -138,6 +138,7 @@ static const double kLensSizeCoef = 0.86, kLensScaleCoef = 1.0;   // 3.8.2: show
 @interface PGLGView : MTKView <MTKViewDelegate>
 @property (nonatomic, weak) UIView *captureRoot;   // when set: render this view's layers (reliable on iOS 16)
 @property (nonatomic, weak) UIView *hideWhileCapturing;
+@property (nonatomic, copy) void (^capturing)(BOOL on);
 @end
 @implementation PGLGView {
     PGLGUniforms _base;
@@ -218,7 +219,10 @@ static const double kLensSizeCoef = 0.86, kLensScaleCoef = 1.0;   // 3.8.2: show
         CGContextTranslateCTM(ctx, -cap.origin.x, -cap.origin.y);
         UIView *hide = self.hideWhileCapturing ?: self;
         BOOL was = hide.layer.hidden; hide.layer.hidden = YES;
+        void (^cap)(BOOL) = self.capturing;
+        if (cap) cap(YES);
         [root.layer renderInContext:ctx];
+        if (cap) cap(NO);
         hide.layer.hidden = was;
         CGContextRelease(ctx);
     }
@@ -313,6 +317,7 @@ static const double kLensSizeCoef = 0.86, kLensScaleCoef = 1.0;   // 3.8.2: show
     }
     return self;
 }
+- (void)setCapturing:(void (^)(BOOL))cb { _capturing = [cb copy]; _glass.capturing = cb; }
 - (void)setCaptureRoot:(UIView *)root { _captureRoot = root; _glass.captureRoot = root; _glass.hideWhileCapturing = self; }
 - (UIColor *)restingColor { return _resting.backgroundColor; }
 - (void)setRestingColor:(UIColor *)c { _resting.backgroundColor = c; }
@@ -347,8 +352,15 @@ static const double kLensSizeCoef = 0.86, kLensScaleCoef = 1.0;   // 3.8.2: show
         _resting.alpha = 0;
         // 3.8.2: the glass shrinks with the lens (no oversized stale copy below it) and fades faster
         void (^a)(void) = ^{ if (along) along(); self->_glass.frame = self.bounds; self->_resting.alpha = 1; };
-        if (animated) [UIView animateWithDuration:0.22 delay:0.05 options:UIViewAnimationOptionBeginFromCurrentState animations:^{ self->_glass.alpha = 0; } completion:nil];
+        // 3.8.4: the glass fades before the lens shrinks under it (no double icon), and is always removed after
+        if (animated) [UIView animateWithDuration:0.14 delay:0 options:UIViewAnimationOptionBeginFromCurrentState animations:^{ self->_glass.alpha = 0; } completion:nil];
         else _glass.alpha = 0;
+        PGLGView *gl = _glass;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.6 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            if (self->_lifted) return;
+            [gl.layer removeAllAnimations]; gl.alpha = 0; [gl setRunning:NO]; [gl removeFromSuperview];
+            self->_resting.alpha = 1;
+        });
         void (^done)(BOOL) = ^(BOOL fin) { if (!fin || self->_lifted) return; [self->_glass setRunning:NO]; [self->_glass removeFromSuperview]; };
         if (animated) [UIView animateWithDuration:0.5 delay:0 usingSpringWithDamping:0.8 initialSpringVelocity:0 options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction animations:a completion:done];
         else { a(); done(YES); }

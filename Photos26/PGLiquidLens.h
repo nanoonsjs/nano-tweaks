@@ -8,6 +8,7 @@
 @property (nonatomic) CGRect targetFrame;   // while following, the lens glides here every frame
 @property (nonatomic) BOOL following;
 @property (nonatomic, copy) void (^moved)(CGRect frame);   // each frame while lifted
+@property (nonatomic, copy) void (^capturing)(BOOL on);   // around each capture: swap in what the lens should show
 + (BOOL)available;   // Metal shaders compiled
 - (void)setLifted:(BOOL)lifted animated:(BOOL)animated alongside:(void (^)(void))along;
 @end

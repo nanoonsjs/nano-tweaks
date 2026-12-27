@@ -2165,6 +2165,25 @@ static CGFloat CoverFrac(CGRect lens, CGRect item) {
     CGFloat f = MAX(0, MIN(1, ov / MAX(1, MIN(lens.size.width, item.size.width))));
     return f * f * (3 - 2 * f);   // smoothstep
 }
+// a blue copy of a tab item, same place and layout, shown only while the lens captures
+static UIView *BlueTwin(UIButton *b) {
+    UIView *c = b.superview; NSString *ident = [b.accessibilityIdentifier stringByAppendingString:@"_blue"];
+    UIView *t = nil;
+    for (UIView *v in c.subviews) if ([v.accessibilityIdentifier isEqualToString:ident]) { t = v; break; }
+    UIImageView *iv = [b viewWithTag:1]; UILabel *l = (UILabel *)[b viewWithTag:2];
+    if (!t) {
+        t = [UIView new]; t.accessibilityIdentifier = ident; t.userInteractionEnabled = NO;
+        UIImageView *i2 = [UIImageView new]; i2.tag = 1; i2.contentMode = iv.contentMode; [t addSubview:i2];
+        if (l) { UILabel *l2 = [UILabel new]; l2.tag = 2; l2.textAlignment = l.textAlignment; [t addSubview:l2]; }
+        [c insertSubview:t aboveSubview:b];
+    }
+    t.layer.hidden = YES;
+    t.frame = b.frame;
+    UIImageView *i2 = [t viewWithTag:1]; UILabel *l2 = (UILabel *)[t viewWithTag:2];
+    i2.image = iv.image; i2.frame = iv.frame; i2.tintColor = [UIColor systemBlueColor];
+    if (l && l2) { l2.text = l.text; l2.font = l.font; l2.frame = l.frame; l2.textColor = [UIColor systemBlueColor]; l2.hidden = l.hidden; l2.alpha = l.alpha; }
+    return t;
+}
 static void TintItemFrac(UIButton *b, CGFloat t) {
     CGFloat r0, g0, b0, a0, r1, g1, b1, a1;
     UIColor *off = [GIcon() resolvedColorWithTraitCollection:b.traitCollection], *on = [[UIColor systemBlueColor] resolvedColorWithTraitCollection:b.traitCollection];
@@ -2228,10 +2247,14 @@ static void TintItemFrac(UIButton *b, CGFloat t) {
             // of each the lens covers (half over Collections = half-blue Collections), like iOS 26
             lens.alpha = 1;
             [c bringSubviewToFront:lens];
-            __weak UIButton *wl = bLib, *wc = bCol;
-            lens.moved = ^(CGRect f) {
-                UIButton *a = wl, *b2 = wc; if (!a || !b2) return;
-                TintItemFrac(a, CoverFrac(f, a.frame)); TintItemFrac(b2, CoverFrac(f, b2.frame));
+            // 3.8.4: like iOS 26, the tabs themselves turn plain; only what's seen THROUGH the lens is blue
+            // (blue twins swapped in just for the lens's capture), so half under the lens = half blue
+            TintItem(bLib, NO); TintItem(bCol, NO);
+            UIView *tl = BlueTwin(bLib), *tc = BlueTwin(bCol);
+            __weak UIButton *wl = bLib, *wc = bCol; __weak UIView *wtl = tl, *wtc = tc;
+            lens.capturing = ^(BOOL on) {
+                UIButton *a = wl, *b2 = wc; UIView *x = wtl, *y = wtc; if (!a || !b2 || !x || !y) return;
+                a.layer.hidden = on; b2.layer.hidden = on; x.layer.hidden = !on; y.layer.hidden = !on;
             };
             lens.following = YES;
             [lens setLifted:YES animated:YES alongside:nil];
@@ -2239,7 +2262,9 @@ static void TintItemFrac(UIButton *b, CGFloat t) {
         return;
     }
     CGRect to = CGRectInset(under.frame, 5, 5);
-    lens.following = NO; lens.moved = nil;
+    lens.following = NO; lens.moved = nil; lens.capturing = nil;
+    for (UIView *v in c.subviews) if ([v.accessibilityIdentifier hasSuffix:@"_blue"]) v.layer.hidden = YES;
+    bLib.layer.hidden = NO; bCol.layer.hidden = NO;
     TintItem(bLib, under == bLib); TintItem(bCol, under == bCol);
     [lens setLifted:NO animated:YES alongside:^{ lens.frame = to; [lens layoutIfNeeded]; }];
     [c sendSubviewToBack:lens]; for (UIView *v in c.subviews) if ([v isKindOfClass:[PGGlass class]]) [c sendSubviewToBack:v];
