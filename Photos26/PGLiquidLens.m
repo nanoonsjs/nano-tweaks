@@ -45,22 +45,24 @@ typedef struct {
 static PGLGUniforms PGLGLensPreset(void) {
     PGLGUniforms u; memset(&u, 0, sizeof(u));
     u.cornerRoundnessExponent = 2;
-    u.materialTint = simd_make_float4(1, 1, 1, 0.045f);   // faint body
-    u.glassThickness = 12;          // bevel width (pt)
-    u.refractiveIndex = 0.55f;      // rim refraction, fraction of the bevel
-    u.dispersionStrength = 0.07f;   // rim colour spread (subtle)
-    u.fresnelDistanceRange = 1.3f;  // capture is 1.3x the lens: real content beyond the edge to bend in
-    u.fresnelIntensity = 1.12f;     // centre magnification
-    u.fresnelEdgeSharpness = 1.8f;  // rim blur (pt)
-    u.glareDistanceRange = 0.5f;    // centre blur (pt)
-    u.glareAngleConvergence = 2.2f; // specular falloff round the rim
-    u.glareOppositeSideBias = 0.45f;
-    u.glareIntensity = 0.95f;
-    u.glareEdgeSharpness = 0.18f;   // inner shading
+    // 3.9.5: matched side by side with the native lens: clear body (no tint), strong magnification, a wide bevel
+    // that drags what's beyond the edge into the rim, visible colour separation on the rim only
+    u.materialTint = simd_make_float4(1, 1, 1, 0);
+    u.glassThickness = 20;          // bevel width (pt)
+    u.refractiveIndex = 1.0f;       // rim refraction, fraction of the bevel
+    u.dispersionStrength = 0.16f;   // rim colour spread
+    u.fresnelDistanceRange = 1.45f; // capture 1.45x the lens: content beyond the edge to bend in
+    u.fresnelIntensity = 1.45f;     // centre magnification
+    u.fresnelEdgeSharpness = 1.1f;  // rim blur (pt)
+    u.glareDistanceRange = 0.2f;    // centre blur (pt)
+    u.glareAngleConvergence = 1.6f; // specular falloff round the rim
+    u.glareOppositeSideBias = 0.55f;
+    u.glareIntensity = 0.75f;
+    u.glareEdgeSharpness = 0.10f;   // inner shading
     u.touchPoint = simd_make_float2(-0.55f, 0.83f);
     return u;
 }
-static const double kLensSizeCoef = 1.3, kLensScaleCoef = 1.0;   // capture 1.3x the lens (the shader bends the rim's share in)
+static const double kLensSizeCoef = 1.45, kLensScaleCoef = 1.0;   // capture 1.3x the lens (the shader bends the rim's share in)
 
 #pragma mark - renderer (shared device + pipeline)
 

@@ -2345,10 +2345,10 @@ static void LensPulse(void) {
             lens.drawUnder = ^(CGContextRef ctx) {
                 UIView *b3 = wbar; if (!b3) return;
                 CGRect rr = b3.frame;
-                CGContextSetFillColorWithColor(ctx, [UIColor colorWithWhite:0 alpha:0.28].CGColor);
+                CGContextSetFillColorWithColor(ctx, [UIColor colorWithWhite:0 alpha:0.62].CGColor);   // 3.9.5: the dark beyond the bar, bent into the rim
                 CGContextFillRect(ctx, CGRectInset(rr, -200, -200));
                 CGContextSetBlendMode(ctx, kCGBlendModeCopy);
-                CGContextSetFillColorWithColor(ctx, [UIColor colorWithWhite:1 alpha:0.06].CGColor);
+                CGContextSetFillColorWithColor(ctx, [UIColor colorWithWhite:1 alpha:0].CGColor);   // 3.9.5: clear over the bar (the real bar shows)
                 CGContextAddPath(ctx, [UIBezierPath bezierPathWithRoundedRect:rr cornerRadius:rr.size.height / 2].CGPath);
                 CGContextFillPath(ctx);
                 CGContextSetBlendMode(ctx, kCGBlendModeNormal);
