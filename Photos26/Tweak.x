@@ -1533,6 +1533,19 @@ static void StyleSegBar(UIView *bar) {
         if (gSegBar != bar) gSegBar = bar;
         Mask(bar); HideSegBackdrop(bar);
         if (bar.userInteractionEnabled) bar.userInteractionEnabled = NO;
+        // 3.6.1: Liquid Glass's own glass for it (a sibling, not inside it) was left as an empty pill
+        {
+            CGRect bf = CGRectInset([bar convertRect:bar.bounds toView:nil], -12, -12);
+            UIView *root = bar; for (int i = 0; i < 3 && root.superview && root.superview != bar.window; i++) root = root.superview;
+            NSMutableArray *q = [NSMutableArray arrayWithObject:root]; int n = 0;
+            while (q.count && n++ < 400) { UIView *v = q.firstObject; [q removeObjectAtIndex:0];
+                if (v == bar) continue;
+                if (LGIsTheirs(v) || [NSStringFromClass(v.class) hasPrefix:@"LG"]) {
+                    CGRect r = [v convertRect:v.bounds toView:nil];
+                    if (![v.accessibilityIdentifier isEqualToString:@"nano.glass"] && CGRectContainsPoint(bf, CGPointMake(CGRectGetMidX(r), CGRectGetMidY(r)))) { Mask(v); continue; }
+                }
+                [q addObjectsFromArray:v.subviews]; }
+        }
         for (UIView *s in bar.subviews) if ([s isKindOfClass:[PGGlass class]]) s.hidden = YES;
         return;
     }
@@ -2127,12 +2140,18 @@ static NSInteger SegIndex(UISegmentedControl *sc, NSString *mine) {
     NSInteger fb = [mine isEqualToString:@"Years"] ? 0 : [mine isEqualToString:@"Months"] ? 1 : sc.numberOfSegments - 1;
     return fb < sc.numberOfSegments ? fb : -1;
 }
-static void TabScrolled(void) {
-    if (!LibSelected()) return;
-    gTabSegUntil = CACurrentMediaTime() + 2.2;
-    if (!gTabSeg) { gTabSeg = YES; UITabBar *tb = gTabBar; if (tb) LayoutTab26(tb, YES); }
+// 3.6.1: by direction (like iOS 26): scrolling up (back in time) opens Years / Months / All, scrolling down closes it
+static void TabSetSeg(BOOL on) {
+    if (on == gTabSeg || (on && !LibSelected())) return;
+    gTabSeg = on; UITabBar *tb = gTabBar; if (tb) LayoutTab26(tb, YES);
+}
+static void TabScrolled(CGFloat run, BOOL atBottom) {
+    if (atBottom) { TabSetSeg(NO); return; }
+    if (run < -30) TabSetSeg(YES);
+    else if (run > 30) TabSetSeg(NO);
 }
 
+static void TintItem(UIButton *b, BOOL on);
 @interface PGTabTarget : NSObject
 + (instancetype)shared;
 @end
@@ -2158,11 +2177,40 @@ static void TabScrolled(void) {
     if (![sc isKindOfClass:[UISegmentedControl class]]) return;
     NSInteger i = SegIndex(sc, b.accessibilityIdentifier);
     if (i < 0) return;
-    gTabSegUntil = CACurrentMediaTime() + 2.5;
     if (sc.selectedSegmentIndex != i) { sc.selectedSegmentIndex = i; [sc sendActionsForControlEvents:UIControlEventValueChanged]; }
     UITabBar *tb = gTabBar; if (tb) LayoutTab26(tb, YES);
 }
-- (void)touched:(UIButton *)b { if (gTabSeg) gTabSegUntil = CACurrentMediaTime() + 2.5; }
+- (void)touched:(UIButton *)b { }
+// 3.6.1: hold and slide across Library / Collections: the highlight follows the finger (like Liquid Glass's tab
+// bar) and lets go on the tab under it
+- (void)hover:(UILongPressGestureRecognizer *)g {
+    UIView *c = g.view;
+    UIView *hl = nil; UIButton *bLib = nil, *bCol = nil;
+    for (UIView *v in c.subviews) {
+        if ([v.accessibilityIdentifier isEqualToString:@"tab_hl"]) hl = v;
+        if ([v.accessibilityIdentifier isEqualToString:@"tab_lib"]) bLib = (UIButton *)v;
+        if ([v.accessibilityIdentifier isEqualToString:@"tab_col"]) bCol = (UIButton *)v;
+    }
+    if (!hl || !bLib || !bCol || gTabSeg) return;
+    CGPoint p = [g locationInView:c];
+    UIButton *under = p.x < CGRectGetMaxX(bLib.frame) ? bLib : bCol;
+    CGFloat w = bLib.frame.size.width - 10, x0 = CGRectGetMinX(bLib.frame) + 5, x1 = CGRectGetMaxX(bCol.frame) - 5 - w;
+    if (g.state == UIGestureRecognizerStateBegan || g.state == UIGestureRecognizerStateChanged) {
+        CGRect r = hl.frame; r.size.width = w; r.origin.x = MAX(x0, MIN(x1, p.x - w / 2));
+        [UIView animateWithDuration:g.state == UIGestureRecognizerStateBegan ? 0.3 : 0.12 delay:0 usingSpringWithDamping:0.8 initialSpringVelocity:0 options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction animations:^{
+            hl.alpha = 1; hl.frame = r; hl.transform = CGAffineTransformMakeScale(1.12, 1.18);
+        } completion:nil];
+        TintItem(bLib, under == bLib); TintItem(bCol, under == bCol);
+        if (g.state == UIGestureRecognizerStateBegan) { UIImpactFeedbackGenerator *h = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight]; [h impactOccurred]; }
+        static __weak UIButton *last; if (last && last != under) { UISelectionFeedbackGenerator *s2 = [UISelectionFeedbackGenerator new]; [s2 selectionChanged]; } last = under;
+    } else if (g.state == UIGestureRecognizerStateEnded) {
+        [UIView animateWithDuration:0.4 delay:0 usingSpringWithDamping:0.6 initialSpringVelocity:0.5 options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction animations:^{ hl.transform = CGAffineTransformIdentity; } completion:nil];
+        [self go:under == bLib ? gVCLib : gVCCol];
+    } else {
+        [UIView animateWithDuration:0.3 animations:^{ hl.transform = CGAffineTransformIdentity; }];
+        UITabBar *tb = gTabBar; if (tb) LayoutTab26(tb, YES);
+    }
+}
 @end
 
 static UIButton *TabItem(UIView *c, NSString *ident, NSString *sym, NSString *title, SEL action) {
@@ -2238,7 +2286,12 @@ static void LayoutTab26(UITabBar *tb, BOOL animated) {
     // Apple's bar (and any glass drawn on it) out of sight
     for (UIView *s in tb.subviews) if (s.tag != TAB_TAG) Mask(s);
     PGPass *c = (PGPass *)[tb viewWithTag:TAB_TAG];
-    if (!c) { c = [PGPass new]; c.tag = TAB_TAG; [tb addSubview:c]; }
+    if (!c) {
+        c = [PGPass new]; c.tag = TAB_TAG; [tb addSubview:c];
+        UILongPressGestureRecognizer *lp = [[UILongPressGestureRecognizer alloc] initWithTarget:[PGTabTarget shared] action:@selector(hover:)];
+        lp.minimumPressDuration = 0.18; lp.allowableMovement = 2000; lp.cancelsTouchesInView = YES;
+        [c addGestureRecognizer:lp];
+    }
     if (tb.subviews.lastObject != c) [tb bringSubviewToFront:c];
     if (tb.clipsToBounds) tb.clipsToBounds = NO;
     c.frame = tb.bounds;
@@ -2281,7 +2334,7 @@ static void LayoutTab26(UITabBar *tb, BOOL animated) {
     CGFloat half = pillW / 2;
     void (^apply)(void) = ^{
         SetFrame(pill, pillR);
-        SetFrame(sg, searchR); bSearch.frame = searchR;
+        SetFrame(sg, searchR); bSearch.frame = searchR; [bSearch viewWithTag:1].frame = bSearch.bounds;
         if (seg) {
             PlaceItem(bLib, pillR, NO);
             PlaceItem(bCol, CGRectMake(side + half, y, half, row), YES); bCol.alpha = 0;
@@ -2311,7 +2364,7 @@ static void LayoutTab26(UITabBar *tb, BOOL animated) {
         if (segOn) { shl.frame = CGRectInset(segOn.frame, 4, 6); shl.layer.cornerRadius = shl.frame.size.height / 2; }
     };
     if (animated) [UIView animateWithDuration:0.55 delay:0 usingSpringWithDamping:0.72 initialSpringVelocity:0.6 options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState animations:^{ apply(); [c layoutIfNeeded]; } completion:nil];
-    else if (!pill.layer.animationKeys.count) apply();
+    else if (!pill.layer.animationKeys.count && CGAffineTransformIsIdentity(hl.transform)) apply();
     for (UIView *v in @[pill, sg, segG]) LGCompatRegister(v);
     gTabDebug = [NSString stringWithFormat:@"tabs=%lu sel=%@ seg=%d own=%d", (unsigned long)tbc.viewControllers.count, sel.tabBarItem.title, seg, TabOwnsSeg()];
 }
@@ -2341,7 +2394,10 @@ static void RemoveHeader(void) {
 }
 static void StyleHeader26(UIWindow *w) {
     UIViewController *lib = gVCLib;
-    if (!gEnabled || !gTab26 || !w || !LibSelected() || HasScrubber(w) || !lib.isViewLoaded) { RemoveHeader(); return; }
+    // 3.6.1: the grid itself showing (the viewer's strip stays in the window after closing a photo, so that test was wrong)
+    UITabBar *tbb = gTabBar; UITabBarController *tbc = TabCtl(tbb);
+    BOOL gridUp = tbb.window == w && !tbb.hidden && tbc && !tbc.presentedViewController;
+    if (!gEnabled || !gTab26 || !w || !LibSelected() || !gridUp || !lib.isViewLoaded) { RemoveHeader(); return; }
     RefreshCount();
     UILabel *title = gHeadTitle;
     if (!title.window || title.window != w) {
@@ -2394,10 +2450,28 @@ static void StyleHeader26(UIWindow *w) {
 }
 static void TabTick(UIWindow *w) {
     if (gLGCompatOn && LGPresentNya() && !LGPresentLA()) gLGCompatOn = NO;   // Liquid Glass loaded after us
-    if (gTabSeg && CACurrentMediaTime() > gTabSegUntil) { gTabSeg = NO; UITabBar *tb = gTabBar; if (tb) LayoutTab26(tb, YES); }
-    else if (gTabSeg && !LibSelected()) { gTabSeg = NO; UITabBar *tb = gTabBar; if (tb) LayoutTab26(tb, YES); }
+    (void)gTabSegUntil;
+    if (gTabSeg && !LibSelected()) { gTabSeg = NO; UITabBar *tb = gTabBar; if (tb) LayoutTab26(tb, YES); }
     else if (gTabBar) { UITabBar *tb = gTabBar; if (!tb.layer.animationKeys.count) LayoutTab26(tb, NO); }
     @try { StyleHeader26(w); } @catch (__unused id e) {}
+    // 3.6.1: Liquid Glass leaves its glass behind buttons Apple hides (the photo viewer's Live Text button while
+    // swiping): empty glass circles are faded out until something shows in them again
+    if (LGPresentNya() && w) {
+        static NSHashTable *faded; if (!faded) faded = [NSHashTable weakObjectsHashTable];
+        NSMutableArray *q = [NSMutableArray arrayWithObject:w]; int n = 0;
+        while (q.count && n++ < 2500) { UIView *v = q.firstObject; [q removeObjectAtIndex:0];
+            if (v.hidden || [v isKindOfClass:[UICollectionViewCell class]] || v.tag == TAB_TAG || v.tag == BOTTOM_TAG) continue;
+            if ([NSStringFromClass(v.class) isEqualToString:@"LGGlassView"] && LGIsTheirs(v)) {
+                CGRect r = [v convertRect:v.bounds toView:nil];
+                if (r.size.width > 8 && r.size.width < 90 && r.size.height < 90) {
+                    BOOL empty = !LGHasContentAt(w, r);
+                    if (empty && v.alpha != 0) { v.alpha = 0; [faded addObject:v]; }
+                    else if (!empty && [faded containsObject:v]) { v.alpha = 1; [faded removeObject:v]; }
+                }
+                continue;
+            }
+            [q addObjectsFromArray:v.subviews]; }
+    }
 }
 
 #pragma mark - hooks
@@ -2492,12 +2566,12 @@ static UIView *TextModeAnchor(UIAlertController *a) {
     UIView *bar = gSegBar;
     if (!gEnabled || !bar || bar.window != self.window || self.bounds.size.height < 400) return;
     if (!(self.isDragging || self.isDecelerating)) return;
-    if (TabOwnsSeg()) { TabScrolled(); return; }
     static CGFloat run;
     CGFloat dy = o.y - before;
     if ((dy > 0) != (run > 0)) run = 0;
     run += dy;
     CGFloat maxY = self.contentSize.height - self.bounds.size.height + self.adjustedContentInset.bottom;
+    if (TabOwnsSeg()) { TabScrolled(run, o.y >= maxY - 30 && dy > 0); return; }
     if (o.y >= maxY - 30) { SetSegShown(YES, YES); return; }
     if (run > 24) SetSegShown(YES, YES);
     else if (run < -24) SetSegShown(NO, YES);
