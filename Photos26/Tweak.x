@@ -2177,9 +2177,10 @@ static void TabPreShrink(CGFloat p, BOOL animated) {
     p = MAX(0, MIN(1, p));
     if (fabs(p - gPreShrink) < 0.002 && !animated) return;
     gPreShrink = p;
-    // about the pill's left middle, like iOS (it shrinks toward where it collapses)
-    CGPoint P = CGPointMake(CGRectGetMinX(pill.frame) + 30, CGRectGetMidY(pill.frame));
-    CGFloat sc = 1 - 0.07 * p;
+    // 4.5.1: measured from iOS 26's recording: icons and labels go ~5% smaller (83 -> 79 px at 3x) and drift right,
+    // i.e. about a point three quarters along the pill
+    CGPoint P = CGPointMake(CGRectGetMinX(pill.frame) + pill.bounds.size.width * 0.75, CGRectGetMidY(pill.frame));
+    CGFloat sc = 1 - 0.05 * p;
     void (^a)(void) = ^{
         for (UIView *v in TabShrinkViews(c)) {
             CGPoint q = v.center;
@@ -2681,7 +2682,13 @@ static void LayoutTab26(UITabBar *tb, BOOL animated) {
             [UIView animateWithDuration:0.12 delay:0 options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionCurveEaseOut animations:^{ ll.alpha = 0; bCol.alpha = 0; } completion:nil];
         }
         NSMutableArray *newF = [NSMutableArray array], *newA = [NSMutableArray array];
-        for (UIView *v in row2) { [v.layer removeAllAnimations]; [newF addObject:[NSValue valueWithCGRect:v.frame]]; [newA addObject:@(v.alpha)]; }
+        // 4.5.1: deep (the glass's own blur layers kept animating from the small frame, so the bar showed up late,
+        // after its highlight)
+        void (^__block deep)(CALayer *) = nil;
+        void (^deepRef)(CALayer *) = ^(CALayer *l) { [l removeAllAnimations]; for (CALayer *s2 in l.sublayers) deep(s2); };
+        deep = deepRef;
+        for (UIView *v in row2) { [v layoutIfNeeded]; deep(v.layer); [newF addObject:[NSValue valueWithCGRect:v.frame]]; [newA addObject:@(v.alpha)]; }
+        deep = nil;
         if (seg) {
             [UIView performWithoutAnimation:^{
                 for (UIView *v in row2) { v.transform = low; v.alpha = 0; }
