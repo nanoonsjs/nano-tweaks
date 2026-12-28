@@ -2684,7 +2684,7 @@ static void LayoutTab26(UITabBar *tb, BOOL animated) {
         NSMutableArray *newF = [NSMutableArray array], *newA = [NSMutableArray array];
         // 4.5.1: deep (the glass's own blur layers kept animating from the small frame, so the bar showed up late,
         // after its highlight)
-        void (^__block deep)(CALayer *) = nil;
+        __block void (^deep)(CALayer *) = nil;
         void (^deepRef)(CALayer *) = ^(CALayer *l) { [l removeAllAnimations]; for (CALayer *s2 in l.sublayers) deep(s2); };
         deep = deepRef;
         for (UIView *v in row2) { [v layoutIfNeeded]; deep(v.layer); [newF addObject:[NSValue valueWithCGRect:v.frame]]; [newA addObject:@(v.alpha)]; }
