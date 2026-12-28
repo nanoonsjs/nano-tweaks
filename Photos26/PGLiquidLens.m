@@ -51,7 +51,7 @@ static PGLGUniforms PGLGLensPreset(void) {
     // fringes, nearly no magnification in the middle
     // 4.2: the numbers are UiUi's own (control lens recipe), computed in the shader from the lens's size;
     // materialTint = the bar's tone (rgb) and how dark it is beyond the bar (a), set per frame
-    u.materialTint = simd_make_float4(0.16f, 0.16f, 0.16f, 0.55f);
+    u.materialTint = simd_make_float4(0.16f, 0.16f, 0.16f, 0.35f);
     return u;
 }
 static const double kLensSizeCoef = 1.0, kLensScaleCoef = 1.0;   // 3.8.2: shows 86% of what is under it = ~1.16x magnified
