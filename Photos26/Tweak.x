@@ -1999,6 +1999,7 @@ static void FramePhoto(UIToolbar *tb, BOOL live) {
         clip = CGRectMake(W / 2 - W * sc / 2, H / 2 + ty - H * sc / 2, W * sc, H * sc); clipR = 26;
     }
     CAShapeLayer *mk = [tv.layer.mask isKindOfClass:[CAShapeLayer class]] && [tv.layer.mask.name isEqualToString:@"pg.clip"] ? (CAShapeLayer *)tv.layer.mask : nil;
+    if (!want && mk && !mk.animationKeys.count && gFramed == want) { tv.layer.mask = nil; mk = nil; }   // full screen again: no mask left behind
     if (CATransform3DEqualToTransform(tv.layer.sublayerTransform, t) && gFramed == want && (mk || !want)) return;
     BOOL changed = gFramed != want; gFramed = want;
     CALayer *L = tv.layer;
