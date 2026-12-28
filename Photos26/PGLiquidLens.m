@@ -45,25 +45,24 @@ typedef struct {
 static PGLGUniforms PGLGLensPreset(void) {
     PGLGUniforms u; memset(&u, 0, sizeof(u));
     u.cornerRoundnessExponent = 2;
-    // 3.9.6: back toward 3.9.4's look (faint clear body, visible cyan / blue rim light) with the stronger optics
-    // kept in moderation. 3.9.5's dark ring came from the near-black fill beyond the bar (bent into the rim) plus a
-    // dark hairline edge; both are gone.
-    u.materialTint = simd_make_float4(1, 1, 1, 0.04f);
-    u.glassThickness = 16;          // bevel width (pt)
-    u.refractiveIndex = 0.8f;       // rim refraction, fraction of the bevel
-    u.dispersionStrength = 0.12f;   // rim colour spread
-    u.fresnelDistanceRange = 1.35f; // capture 1.35x the lens
+    // 3.9.7: one optical model (refraction + Fresnel reflection of the surroundings + a small specular), checked in
+    // a CPU port of the shader before shipping. Clean radial bending (no swirl), almost no blur, no gray tint.
+    u.materialTint = simd_make_float4(1, 1, 1, 0.025f);
+    u.glassThickness = 22;          // bevel width (pt)
+    u.refractiveIndex = 1.0f;       // rim refraction, fraction of the bevel
+    u.dispersionStrength = 0.10f;   // rim colour spread
+    u.fresnelDistanceRange = 1.6f;  // capture 1.6x the lens: the rim refracts / reflects real surroundings
     u.fresnelIntensity = 1.25f;     // centre magnification
-    u.fresnelEdgeSharpness = 1.4f;  // rim blur (pt)
-    u.glareDistanceRange = 0.3f;    // centre blur (pt)
-    u.glareAngleConvergence = 1.4f; // how far the rim light spreads round the curve
+    u.fresnelEdgeSharpness = 0.6f;  // rim blur (pt)
+    u.glareDistanceRange = 0.0f;    // centre blur (pt): none, the middle stays crisp
+    u.glareAngleConvergence = 1.4f;
     u.glareOppositeSideBias = 0.6f;
-    u.glareIntensity = 1.15f;
-    u.glareEdgeSharpness = 0.12f;   // inner shading (far bevel only)
+    u.glareIntensity = 1.0f;
+    u.glareEdgeSharpness = 0.10f;   // far-bevel shading
     u.touchPoint = simd_make_float2(-0.55f, 0.83f);
     return u;
 }
-static const double kLensSizeCoef = 1.35, kLensScaleCoef = 1.0;   // capture 1.3x the lens (the shader bends the rim's share in)
+static const double kLensSizeCoef = 1.6, kLensScaleCoef = 1.0;   // capture 1.3x the lens (the shader bends the rim's share in)
 
 #pragma mark - renderer (shared device + pipeline)
 
