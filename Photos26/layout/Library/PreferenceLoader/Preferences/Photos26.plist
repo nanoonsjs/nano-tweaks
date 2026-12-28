@@ -75,20 +75,6 @@
 			<key>defaults</key>
 			<string>com.user.photos26</string>
 			<key>key</key>
-			<string>frame</string>
-			<key>label</key>
-			<string>Framed Photos</string>
-		</dict>
-		<dict>
-			<key>PostNotification</key>
-			<string>com.user.photos26/prefschanged</string>
-			<key>cell</key>
-			<string>PSSwitchCell</string>
-			<key>default</key>
-			<true/>
-			<key>defaults</key>
-			<string>com.user.photos26</string>
-			<key>key</key>
 			<string>topbar</string>
 			<key>label</key>
 			<string>Glass Top Buttons</string>
