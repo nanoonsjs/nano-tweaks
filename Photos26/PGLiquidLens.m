@@ -430,7 +430,7 @@ static PGFlexSpec PGFlexSpecFor(CGSize size) {
     CFTimeInterval _lastT;
     BOOL _liftedState;        // LiquidLensView's lifted_
     BOOL _releasePending;     // TabBar's releaseLensWhenNearTarget_
-    BOOL _moved;              // the finger has moved since the lift (TabBar: GestureState::Changed)
+    BOOL _dragged;            // the finger has moved since the lift (TabBar: GestureState::Changed)
     double _liftTime, _unliftDeadline;
     CGSize _restSize, _liftSize;
     PGSpringState _x, _y, _expansion, _lift;
@@ -474,7 +474,7 @@ static PGFlexSpec PGFlexSpecFor(CGSize size) {
     _glass.layer.cornerRadius = _resting.layer.cornerRadius;
 }
 - (void)setTargetFrame:(CGRect)r {
-    if (_link && !CGRectEqualToRect(r, _targetFrame) && !CGRectIsEmpty(_targetFrame)) _moved = YES;
+    if (_link && !CGRectEqualToRect(r, _targetFrame) && !CGRectIsEmpty(_targetFrame)) _dragged = YES;
     _targetFrame = r;
     if (!CGRectIsEmpty(r)) _liftSize = r.size;
 }
@@ -495,7 +495,7 @@ static PGFlexSpec PGFlexSpecFor(CGSize size) {
             _restSize = f.size;
             if (CGSizeEqualToSize(_liftSize, CGSizeZero)) _liftSize = CGSizeMake(f.size.width + 16, f.size.height + 16);
             _x = PGSS(CGRectGetMidX(f), PGSpringMake(0.4, 0.85)); _y = PGSS(CGRectGetMidY(f), PGSpringMake(0.4, 0.85));
-            PGVReset(&_vel); _sampleT = 0; _lastMove = (PGVSample){0}; _moved = NO;
+            PGVReset(&_vel); _sampleT = 0; _lastMove = (PGVSample){0}; _dragged = NO;
             if (_glass) {
                 _glass.frame = self.bounds; _glass.alpha = 0;
                 [self addSubview:_glass]; [_glass setRunning:YES];
@@ -547,7 +547,7 @@ static PGFlexSpec PGFlexSpecFor(CGSize size) {
         _x.target = CGRectGetMidX(self.targetFrame); _x.running = YES;
         _y.target = CGRectGetMidY(self.targetFrame); _y.running = YES;
     }
-    PGSpring ps = PGSpringMake(self.following && _moved ? 0.2 : 0.4, 0.85);
+    PGSpring ps = PGSpringMake(self.following && _dragged ? 0.2 : 0.4, 0.85);
     _x.s = ps; _y.s = ps;
     BOOL moving = PGSSAdvance(&_x, dt, 0.001, 0.001);
     moving = PGSSAdvance(&_y, dt, 0.001, 0.001) || moving;
