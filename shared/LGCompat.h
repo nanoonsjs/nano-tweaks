@@ -180,13 +180,31 @@ static BOOL LGInTopBar(UIView *v) {
         if ([p isKindOfClass:[UINavigationBar class]] || [p isKindOfClass:[UIToolbar class]] || [p isKindOfClass:[UISearchBar class]]) return YES;
     return NO;
 }
+// their glass sitting on one of ours (the same test as LGTheirsOn, from their side)
+static BOOL LGOnOurs(UIView *v) {
+    if (!v.window || !gLGOurs.count) return NO;
+    CGRect L = [v convertRect:v.bounds toView:nil];
+    CGFloat la = L.size.width * L.size.height;
+    if (la <= 0) return NO;
+    for (UIView *g in [gLGOurs allObjects]) {
+        if (g.window != v.window || g.hidden) continue;
+        CGRect R = [g convertRect:g.bounds toView:nil];
+        CGRect I = CGRectIntersection(L, R);
+        CGFloat ia = CGRectIsNull(I) ? 0 : I.size.width * I.size.height;
+        if (ia / la > 0.45 && la < R.size.width * R.size.height * 3.0) return YES;
+    }
+    return NO;
+}
 static void LGHookNyaLayout(void) {
-    static BOOL done; if (done || !(gLGNyaHideBars || gLGNyaHideEdges) || !LGPresentNya()) return; done = YES;
+    // Photos26 4.5.4: also with compatibility off, so their glass under ours is hidden the moment it lays out
+    // (the 0.35 s pass let it show for a moment: pills drawn twice in albums and while drag-selecting)
+    static BOOL done; if (done || !LGPresentNya()) return; done = YES;
     Class c = NSClassFromString(@"LGGlassView"); SEL sel = @selector(layoutSubviews);
     Method m = class_getInstanceMethod(c, sel); if (!m) return;
     IMP orig = method_getImplementation(m);
     IMP imp = imp_implementationWithBlock(^(UIView *v) {
         ((void (*)(id, SEL))orig)(v, sel);
+        if (!gLGCompatOn && v.alpha != 0 && LGIsTheirs(v) && !LGHoldsContent(v) && LGOnOurs(v)) { LGSetHidden(v, YES); return; }
         if (gLGNyaHideBars && LGIsTheirs(v) && v.alpha != 0 && v.bounds.size.height < 70 && LGInTopBar(v) && !LGKeptAt([v convertRect:v.bounds toView:nil])) {
             v.alpha = 0;
             if (!gLGEmpty) gLGEmpty = [NSHashTable weakObjectsHashTable];

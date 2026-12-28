@@ -1624,6 +1624,7 @@ static void StyleOverlayButton(UIView *b) {
     if (b.backgroundColor && CGColorGetAlpha(b.backgroundColor.CGColor) > 0) b.backgroundColor = UIColor.clearColor;
     if (b.clipsToBounds) b.clipsToBounds = NO;
     if (!g) { g = [PGGlass new]; [b insertSubview:g atIndex:0]; }
+    LGCompatRegister(g);   // 4.5.4: Liquid Glass drew its own pill under ours (two pills in albums)
     if (!t) {
         t = [UILabel new]; t.accessibilityIdentifier = @"ovl_t";
         t.font = [UIFont systemFontOfSize:18 weight:UIFontWeightSemibold];
