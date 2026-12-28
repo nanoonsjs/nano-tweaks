@@ -2306,18 +2306,25 @@ static void LensPulse(void) {
         if (!active) return;
     } else if (!active) return;
     if (st >= UIGestureRecognizerStateEnded) active = NO;
-    // 3.8.8: just a bit wider and taller than a tab
-    CGFloat w = first.frame.size.width + (segMode ? 4 : 6), h = first.frame.size.height + (segMode ? 4 : 12);
+    // 4.4: UiUi's TabBar: lifted = the resting lens + 16 pt each way, and the lens keeps where in the tab it was
+    // grabbed (it follows the finger's movement, not its position)
+    static CGFloat grabDX; static CGSize liftSz;
+    if (st == UIGestureRecognizerStateBegan) {
+        CGRect rest0 = segMode ? (shl && shl.alpha > 0.01 ? shl.frame : CGRectInset(under.frame, 4, 6)) : (lens.lifted ? CGRectInset(under.frame, 5, 5) : lens.frame);
+        liftSz = CGSizeMake(rest0.size.width + 16, rest0.size.height + 16);
+        grabDX = CGRectGetMidX(under.frame) - p.x;
+    }
+    CGFloat w = liftSz.width, h = liftSz.height;
     CGFloat x0 = CGRectGetMinX(first.frame) - 3, x1 = CGRectGetMaxX(last.frame) + 3 - w;
     CGFloat cy = CGRectGetMidY(first.frame);
     // the glass the items sit on (the biggest one under all of them)
     UIView *bar = nil;
     for (UIView *v in c.subviews) if ([v isKindOfClass:[PGGlass class]] && !v.hidden && v.alpha > 0.01 && CGRectContainsPoint(v.frame, first.center) && CGRectContainsPoint(v.frame, last.center) && (!bar || v.frame.size.width > bar.frame.size.width)) bar = v;
     if (st == UIGestureRecognizerStateBegan || st == UIGestureRecognizerStateChanged) {
-        CGRect r = CGRectMake(MAX(x0, MIN(x1, p.x - w / 2)), cy - h / 2, w, h);
+        CGRect r = CGRectMake(MAX(x0, MIN(x1, p.x + grabDX - w / 2)), cy - h / 2, w, h);
         lens.targetFrame = r;
         if (st == UIGestureRecognizerStateBegan) {
-            if (segMode) {
+            if (segMode && !lens.lifted) {
                 // the lens takes over from the Years / Months / All highlight
                 CGRect from = shl && shl.alpha > 0.01 ? shl.frame : CGRectInset(under.frame, 4, 6);
                 [UIView performWithoutAnimation:^{ lens.frame = from; [lens layoutIfNeeded]; }];
@@ -2380,18 +2387,26 @@ static void LensPulse(void) {
         return;
     }
     CGRect to = segMode ? CGRectInset(under.frame, 4, 6) : CGRectInset(under.frame, 5, 5);
-    lens.following = NO; lens.moved = nil; lens.capturing = nil; lens.drawUnder = nil;
-    for (UIView *v in c.subviews) if ([v.accessibilityIdentifier hasSuffix:@"_blue"]) v.layer.hidden = YES;
-    for (UIButton *b in items) b.layer.hidden = NO;
-    // the holes close as the glass fades; the bar settles back
-    NSHashTable *wits2 = [NSHashTable weakObjectsHashTable]; for (UIView *t in items) [wits2 addObject:t];
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.13 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ for (UIView *t in wits2) t.layer.mask = nil; });
-    [UIView animateWithDuration:0.45 delay:0 usingSpringWithDamping:0.75 initialSpringVelocity:0 options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction animations:^{
-        for (UIView *v in c.subviews) if (!CGAffineTransformIsIdentity(v.transform) && ![v isKindOfClass:[PGLiquidLens class]]) v.transform = CGAffineTransformIdentity;
-    } completion:nil];
+    // 4.4: UiUi's TabBar: the lens glides to the chosen tab still lifted (still showing it through the glass),
+    // lowers once it's within 8 pt, and the items go back to normal when it has landed
+    lens.following = NO;
     for (UIButton *b in items) TintAny(b, !segMode && b == under);
-    [lens setLifted:NO animated:YES alongside:^{ lens.frame = to; [lens layoutIfNeeded]; }];
-    [c sendSubviewToBack:lens]; for (UIView *v in c.subviews) if ([v isKindOfClass:[PGGlass class]]) [c sendSubviewToBack:v];
+    NSHashTable *wits2 = [NSHashTable weakObjectsHashTable]; for (UIView *t in items) [wits2 addObject:t];
+    __weak UIView *wc2 = c; __weak PGLiquidLens *wl2 = lens;
+    lens.lowering = ^{
+        UIView *cc = wc2; if (!cc) return;
+        [UIView animateWithDuration:0.45 delay:0 usingSpringWithDamping:0.75 initialSpringVelocity:0 options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction animations:^{
+            for (UIView *v in cc.subviews) if (!CGAffineTransformIsIdentity(v.transform) && ![v isKindOfClass:[PGLiquidLens class]]) v.transform = CGAffineTransformIdentity;
+        } completion:nil];
+    };
+    lens.landed = ^{
+        UIView *cc = wc2; PGLiquidLens *l = wl2; if (!cc || !l) return;
+        l.moved = nil; l.capturing = nil; l.drawUnder = nil;
+        for (UIView *v in cc.subviews) if ([v.accessibilityIdentifier hasSuffix:@"_blue"]) v.layer.hidden = YES;
+        for (UIView *t in wits2) { t.layer.hidden = NO; t.layer.mask = nil; }
+        [cc sendSubviewToBack:l]; for (UIView *v in cc.subviews) if ([v isKindOfClass:[PGGlass class]]) [cc sendSubviewToBack:v];
+    };
+    [lens landAt:to];
     if (st == UIGestureRecognizerStateEnded) {
         if (segMode) [self seg:under];
         else [self go:under == bLib ? gVCLib : gVCCol];

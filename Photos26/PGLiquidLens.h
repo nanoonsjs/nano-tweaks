@@ -13,6 +13,9 @@
 @property (nonatomic, copy) NSArray<NSValue *> *itemRects;   // 4.1: the tabs (in the lens's superview), they grow under the lens
 @property (nonatomic) CGRect barRect;              // 4.2: the bar (in the lens's superview): the page under the lens
 @property (nonatomic, strong) UIColor *barColor;
+@property (nonatomic, copy) void (^lowering)(void);   // 4.4: once, when the lens starts lowering onto its tab
+@property (nonatomic, copy) void (^landed)(void);     // 4.4: once, when it has fully landed
+- (void)landAt:(CGRect)rest;   // 4.4: glide (still lifted) to this resting frame, then lower (UiUi's TabBar)
 + (BOOL)available;   // Metal shaders compiled
 - (void)setLifted:(BOOL)lifted animated:(BOOL)animated alongside:(void (^)(void))along;
 @end

@@ -5,7 +5,9 @@ The tab bar's liquid glass lens uses or adapts work from the following projects.
 ------------------------------------------------------------------------
 UiUi — https://github.com/ktiays/UiUi
 The lens's optical model and its parameters (LiquidLens MaterialView, the control lens recipe in
-GlassMaterialProvider, the key and fill highlight).
+GlassMaterialProvider, the key and fill highlight),
+and, from 4.4, the lens's motion: Spring / SpringState, VelocityIntegrator, FlexInteraction (LiquidLens
+variant), LiquidLensView's lift / expansion springs and hang time, and TabBar's selection spring and release.
 
 MIT License
 
