@@ -1954,18 +1954,36 @@ static void FramePhoto(UIToolbar *tb, BOOL live) {
     // only a photo / video that fills the screen top to bottom gets framed (squares and wide ones stay as they are)
     UIView *contentTile = nil;
     if (want) {
-        CGFloat untransformed = ContentHeight(tv, w, &contentTile) / MAX(0.01, tv.layer.sublayerTransform.m22 * tv.transform.d);
+        CGFloat hh = ContentHeight(tv, w, &contentTile);
+        // 4.6.2: measured inside a framed tile it reads smaller: undo that tile's scale
+        CGFloat k = 1;
+        for (UIView *p = contentTile; p && p != tv; p = p.superview) if ([p.layer.mask.name isEqualToString:@"pg.tile"] || !CATransform3DIsIdentity(p.layer.sublayerTransform)) k *= MAX(0.01, p.layer.sublayerTransform.m22);
+        CGFloat untransformed = hh / k / MAX(0.01, tv.transform.d);
         if (untransformed < w.bounds.size.height * 0.9) want = NO;
     }
-    // 4.6: the frame is drawn with the tiling view's sublayerTransform (pure drawing) instead of its transform: the
-    // transform changed the photo pager's geometry, so tall (screen-shaped) photos and videos panned instead of
-    // going to the next one. It also never flips while you're swiping between photos or zoomed into one.
+    // 4.6.2: only the photo on screen is framed, drawn inside its own tile (its sublayerTransform and a rounded
+    // mask): the pager and the photos next to it are never touched, so swiping pages normally (tall photos too),
+    // nothing around it shows, and the next photo slides in whole and is framed once the swipe settles
     if (!CGAffineTransformIsIdentity(tv.transform)) [UIView performWithoutAnimation:^{ tv.transform = CGAffineTransformIdentity; }];
+    if (!CATransform3DIsIdentity(tv.layer.sublayerTransform) || [tv.layer.mask.name isEqualToString:@"pg.clip"]) {
+        [CATransaction begin]; [CATransaction setDisableActions:YES];
+        [tv.layer removeAnimationForKey:@"pg.frame"]; tv.layer.sublayerTransform = CATransform3DIdentity; tv.layer.mask = nil;
+        [CATransaction commit];
+    }
     BOOL moving = NO;
     for (UIView *p = tv; p && !moving; p = p.superview)
         if ([p isKindOfClass:[UIScrollView class]]) { UIScrollView *sv = (UIScrollView *)p; moving = sv.isDragging || sv.isDecelerating || sv.isTracking; }
-    if (want && contentTile) {
-        NSMutableArray *q = [NSMutableArray arrayWithObject:contentTile]; int n = 0;
+    // the tile on screen: the tiling view's child under the middle of the screen
+    UIView *T = nil;
+    if (w) {
+        CGPoint mid = CGPointMake(w.bounds.size.width / 2, w.bounds.size.height / 2);
+        for (UIView *v in tv.subviews) {
+            if (v.hidden || v.bounds.size.height < 200) continue;
+            if (CGRectContainsPoint([v convertRect:v.bounds toView:nil], mid)) { T = v; break; }
+        }
+    }
+    if (want && T) {
+        NSMutableArray *q = [NSMutableArray arrayWithObject:T]; int n = 0;
         while (q.count && n++ < 120) {
             UIView *v = q.firstObject; [q removeObjectAtIndex:0];
             if ([v isKindOfClass:[UIScrollView class]]) {
@@ -1976,60 +1994,81 @@ static void FramePhoto(UIToolbar *tb, BOOL live) {
             [q addObjectsFromArray:v.subviews];
         }
     }
-    if (live && moving && want != gFramed) return;   // decide again once the swipe settles
+    if (live && moving) return;   // decided again once the swipe settles
+    static __weak UIView *gFramedTile;
+    UIView *old = gFramedTile;
+    if (!want) T = nil;
+    // put a tile back to full screen
+    void (^unframe)(UIView *, BOOL) = ^(UIView *v, BOOL animated) {
+        if (!v) return;
+        CALayer *L = v.layer; CAShapeLayer *mk = [L.mask.name isEqualToString:@"pg.tile"] ? (CAShapeLayer *)L.mask : nil;
+        if (CATransform3DIsIdentity(L.sublayerTransform) && !mk) return;
+        if (animated && v.window) {
+            CASpringAnimation *a = [CASpringAnimation animationWithKeyPath:@"sublayerTransform"];
+            a.fromValue = [NSValue valueWithCATransform3D:((CALayer *)L.presentationLayer ?: L).sublayerTransform];
+            a.toValue = [NSValue valueWithCATransform3D:CATransform3DIdentity];
+            a.mass = 1; a.stiffness = pow(2 * M_PI / 0.42, 2); a.damping = 2 * 0.86 * sqrt(a.stiffness); a.duration = a.settlingDuration;
+            [L addAnimation:a forKey:@"pg.frame"];
+            if (mk) {
+                CASpringAnimation *b = [a copy]; b.keyPath = @"path";
+                b.fromValue = (__bridge id)(((CAShapeLayer *)mk.presentationLayer ?: mk).path);
+                b.toValue = (__bridge id)[UIBezierPath bezierPathWithRoundedRect:v.bounds cornerRadius:0].CGPath;
+                [mk addAnimation:b forKey:@"pg.tile"];
+                __weak CALayer *wl = L;
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(a.duration * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                    CALayer *l = wl; if (l && l.mask == mk && CATransform3DIsIdentity(l.sublayerTransform)) l.mask = nil;
+                });
+            }
+        } else { [L removeAnimationForKey:@"pg.frame"]; L.mask = nil; }
+        [CATransaction begin]; [CATransaction setDisableActions:YES];
+        L.sublayerTransform = CATransform3DIdentity;
+        if (mk) mk.path = [UIBezierPath bezierPathWithRoundedRect:v.bounds cornerRadius:0].CGPath;
+        [CATransaction commit];
+    };
+    for (UIView *v in tv.subviews) if (v != T && v != old) unframe(v, NO);
+    if (old && old != T) { unframe(old, old.window && CGRectIntersectsRect([old convertRect:old.bounds toView:nil], w.bounds) && !moving && T == nil); gFramedTile = nil; }
+    gFramed = T != nil;
+    if (!T) return;
     UINavigationBar *nb = gNavBar;
-    CGFloat H = tv.bounds.size.height, W = tv.bounds.size.width;
-    CATransform3D t = CATransform3DIdentity;
-    CGFloat radius = 0;
-    // 4.6.1: a rounded window on the tiling view itself (its mask isn't scaled by the sublayerTransform): the
-    // photo's corners are always round (new tiles too) and the next / previous photos stay outside it
-    CGRect clip = tv.bounds; CGFloat clipR = 0;
-    if (want && H > 0) {
-        CGFloat top = nb.window ? CGRectGetMaxY([nb convertRect:nb.bounds toView:nil]) + 10 : w.safeAreaInsets.top + 64;
-        UIView *film = FindFilmstrip(w, 0);
-        CGFloat bottom = film ? [film convertRect:film.bounds toView:nil].origin.y - 6 : [tb convertRect:tb.bounds toView:nil].origin.y - 60;
-        UIView *gv = nil; for (UIView *x in [tb viewWithTag:BOTTOM_TAG].subviews) if ([x.accessibilityIdentifier isEqualToString:@"video"] && !x.hidden) gv = x;
-        if (gv) bottom = MIN(bottom, [gv convertRect:gv.bounds toView:nil].origin.y - 8);
-        CGFloat sc = MIN((bottom - top) / H, (W - 28) / W);
-        sc = MAX(0.5, MIN(1, sc));
-        CGPoint cWin = [tv.superview convertPoint:tv.center toView:nil];
-        t = CATransform3DScale(CATransform3DMakeTranslation(0, (top + bottom) / 2 - cWin.y, 0), sc, sc, 1);
-        radius = 26 / sc;
-        CGFloat ty = (top + bottom) / 2 - cWin.y;
-        clip = CGRectMake(W / 2 - W * sc / 2, H / 2 + ty - H * sc / 2, W * sc, H * sc); clipR = 26;
+    CGFloat H = T.bounds.size.height, W = T.bounds.size.width;
+    CGFloat top = nb.window ? CGRectGetMaxY([nb convertRect:nb.bounds toView:nil]) + 10 : w.safeAreaInsets.top + 64;
+    UIView *film = FindFilmstrip(w, 0);
+    CGFloat bottom = film ? [film convertRect:film.bounds toView:nil].origin.y - 6 : [tb convertRect:tb.bounds toView:nil].origin.y - 60;
+    UIView *gv = nil; for (UIView *x in [tb viewWithTag:BOTTOM_TAG].subviews) if ([x.accessibilityIdentifier isEqualToString:@"video"] && !x.hidden) gv = x;
+    if (gv) bottom = MIN(bottom, [gv convertRect:gv.bounds toView:nil].origin.y - 8);
+    CGFloat sc = MIN((bottom - top) / H, (W - 28) / W);
+    sc = MAX(0.5, MIN(1, sc));
+    CGRect tw = [T convertRect:T.bounds toView:nil];
+    CGFloat ty = (top + bottom) / 2 - CGRectGetMidY(tw);
+    CATransform3D t = CATransform3DScale(CATransform3DMakeTranslation(0, ty, 0), sc, sc, 1);
+    CGRect B = T.bounds;
+    CGRect clip = CGRectMake(CGRectGetMidX(B) - W * sc / 2, CGRectGetMidY(B) + ty - H * sc / 2, W * sc, H * sc);
+    CGPathRef path = [UIBezierPath bezierPathWithRoundedRect:clip cornerRadius:26].CGPath;
+    CALayer *L = T.layer;
+    CAShapeLayer *mk = [L.mask.name isEqualToString:@"pg.tile"] ? (CAShapeLayer *)L.mask : nil;
+    if (mk && CATransform3DEqualToTransform(L.sublayerTransform, t) && CGRectEqualToRect(mk.frame, B) && old == T) return;
+    BOOL fresh = old != T || !mk;
+    if (!mk) {
+        mk = [CAShapeLayer layer]; mk.name = @"pg.tile";
+        [CATransaction begin]; [CATransaction setDisableActions:YES];
+        mk.frame = B; mk.path = [UIBezierPath bezierPathWithRoundedRect:B cornerRadius:0].CGPath; L.mask = mk;
+        [CATransaction commit];
     }
-    CAShapeLayer *mk = [tv.layer.mask isKindOfClass:[CAShapeLayer class]] && [tv.layer.mask.name isEqualToString:@"pg.clip"] ? (CAShapeLayer *)tv.layer.mask : nil;
-    if (!want && mk && !mk.animationKeys.count && gFramed == want) { tv.layer.mask = nil; mk = nil; }   // full screen again: no mask left behind
-    if (CATransform3DEqualToTransform(tv.layer.sublayerTransform, t) && gFramed == want && (mk || !want)) return;
-    BOOL changed = gFramed != want; gFramed = want;
-    CALayer *L = tv.layer;
-    if (changed && tv.window) {
-        // the same spring as before (response 0.42, damping 0.86), from wherever it is on screen now
+    if (fresh && T.window) {
         CASpringAnimation *a = [CASpringAnimation animationWithKeyPath:@"sublayerTransform"];
-        CALayer *pl = L.presentationLayer;
-        a.fromValue = [NSValue valueWithCATransform3D:pl ? pl.sublayerTransform : L.sublayerTransform];
+        a.fromValue = [NSValue valueWithCATransform3D:((CALayer *)L.presentationLayer ?: L).sublayerTransform];
         a.toValue = [NSValue valueWithCATransform3D:t];
-        a.mass = 1; a.stiffness = pow(2 * M_PI / 0.42, 2); a.damping = 2 * 0.86 * sqrt(a.stiffness);
-        a.duration = a.settlingDuration;
+        a.mass = 1; a.stiffness = pow(2 * M_PI / 0.42, 2); a.damping = 2 * 0.86 * sqrt(a.stiffness); a.duration = a.settlingDuration;
         [L addAnimation:a forKey:@"pg.frame"];
-        if (!mk) { mk = [CAShapeLayer layer]; mk.name = @"pg.clip"; mk.frame = tv.bounds; mk.path = [UIBezierPath bezierPathWithRect:tv.bounds].CGPath; L.mask = mk; }
         CASpringAnimation *b = [a copy]; b.keyPath = @"path";
-        CAShapeLayer *pm = (CAShapeLayer *)mk.presentationLayer;
-        b.fromValue = (__bridge id)(pm ? pm.path : mk.path);
-        b.toValue = (__bridge id)[UIBezierPath bezierPathWithRoundedRect:clip cornerRadius:clipR].CGPath;
-        [mk addAnimation:b forKey:@"pg.clip"];
-    } else [L removeAnimationForKey:@"pg.frame"];
-    [CATransaction begin]; [CATransaction setDisableActions:YES];
-    L.sublayerTransform = t;
-    if (!mk && want) { mk = [CAShapeLayer layer]; mk.name = @"pg.clip"; L.mask = mk; }
-    if (mk) { mk.frame = tv.bounds; mk.path = [UIBezierPath bezierPathWithRoundedRect:clip cornerRadius:clipR].CGPath; }
-    for (UIView *tile in tv.subviews) {
-        if (tile.bounds.size.height < 200) continue;
-        tile.layer.cornerRadius = radius; tile.layer.masksToBounds = radius > 0;
-        if (@available(iOS 13.0, *)) tile.layer.cornerCurve = kCACornerCurveContinuous;
+        b.fromValue = (__bridge id)(((CAShapeLayer *)mk.presentationLayer ?: mk).path);
+        b.toValue = (__bridge id)path;
+        [mk addAnimation:b forKey:@"pg.tile"];
     }
-    if (contentTile && contentTile.superview != tv) { contentTile.layer.cornerRadius = radius; contentTile.layer.masksToBounds = radius > 0; }
+    [CATransaction begin]; [CATransaction setDisableActions:YES];
+    L.sublayerTransform = t; mk.frame = B; mk.path = path;
     [CATransaction commit];
+    gFramedTile = T;
 }
 
 @implementation PGTarget
