@@ -13,7 +13,6 @@
 #import <simd/simd.h>
 #import "PGLiquidLens.h"
 #import "PGLiquidShader.h"
-#import "PGOpenGlass.h"
 
 #define PGLG_MAX_RECTS 16
 
@@ -42,28 +41,29 @@ typedef struct {
     simd_float4 rectangles[PGLG_MAX_RECTS];
 } PGLGUniforms;
 
-// The lens (3.9.4: the fields carry the new shader's parameters, see PGLiquidShader.h)
+// The ".lens" preset
 static PGLGUniforms PGLGLensPreset(void) {
     PGLGUniforms u; memset(&u, 0, sizeof(u));
     u.cornerRoundnessExponent = 2;
-    // 3.9.7: one optical model (refraction + Fresnel reflection of the surroundings + a small specular), checked in
-    // a CPU port of the shader before shipping. Clean radial bending (no swirl), almost no blur, no gray tint.
-    u.materialTint = simd_make_float4(1, 1, 1, 0.025f);
-    u.glassThickness = 22;          // bevel width (pt)
-    u.refractiveIndex = 1.0f;       // rim refraction, fraction of the bevel
-    u.dispersionStrength = 0.10f;   // rim colour spread
-    u.fresnelDistanceRange = 1.6f;  // capture 1.6x the lens: the rim refracts / reflects real surroundings
-    u.fresnelIntensity = 1.25f;     // centre magnification
-    u.fresnelEdgeSharpness = 0.6f;  // rim blur (pt)
-    u.glareDistanceRange = 0.0f;    // centre blur (pt): none, the middle stays crisp
-    u.glareAngleConvergence = 1.4f;
-    u.glareOppositeSideBias = 0.6f;
-    u.glareIntensity = 1.0f;
-    u.glareEdgeSharpness = 0.10f;   // far-bevel shading
-    u.touchPoint = simd_make_float2(-0.55f, 0.83f);
+    // 3.8.2: tuned against iOS 26's tab bar lens: a wider bending band at the edge (content warps and splits into
+    // colour there) and a clear, slightly magnified middle
+    // 3.8.7: matched to the iOS 26 Music tab bar: a thick rim that wraps the content round the edge with colour
+    // fringes, nearly no magnification in the middle
+    u.glassThickness = 17;
+    u.refractiveIndex = 1.5f;
+    u.dispersionStrength = 12;
+    u.fresnelDistanceRange = 70;
+    u.fresnelIntensity = 0;
+    u.fresnelEdgeSharpness = 0;
+    u.glareDistanceRange = 30;
+    u.glareAngleConvergence = 0.1f;
+    u.glareOppositeSideBias = 1;
+    u.glareIntensity = 0.22f;
+    u.glareEdgeSharpness = -0.1f;
+    u.glareDirectionOffset = -(float)M_PI / 4;
     return u;
 }
-static const double kLensSizeCoef = 1.6, kLensScaleCoef = 1.0;   // capture 1.3x the lens (the shader bends the rim's share in)
+static const double kLensSizeCoef = 0.94, kLensScaleCoef = 1.0;   // 3.8.2: shows 86% of what is under it = ~1.16x magnified
 
 #pragma mark - renderer (shared device + pipeline)
 
@@ -276,15 +276,6 @@ static const double kLensSizeCoef = 1.6, kLensScaleCoef = 1.0;   // capture 1.3x
     u.rectangleCount = 1;
     u.rectangles[0] = simd_make_float4(0, 0, self.bounds.size.width, self.bounds.size.height);
     u.cornerRadius = self.layer.cornerRadius;
-    // the light sits up and to the left of the screen: it swings round the rim as the lens slides
-    UIWindow *w = self.window;
-    if (w) {
-        CALayer *cur = self.layer.presentationLayer ?: self.layer;
-        CGPoint c = [cur convertPoint:CGPointMake(CGRectGetMidX(cur.bounds), CGRectGetMidY(cur.bounds)) toLayer:w.layer];
-        double fx = c.x / MAX(1.0, w.bounds.size.width) - 0.5;
-        double a = M_PI * (0.64 + fx * 0.35);
-        u.touchPoint = simd_make_float2((float)cos(a), (float)sin(a));
-    }
     memcpy(_uniforms.contents, &u, sizeof(u));
 }
 - (void)mtkView:(MTKView *)view drawableSizeWillChange:(CGSize)size {}
@@ -312,7 +303,7 @@ static const double kLensSizeCoef = 1.6, kLensScaleCoef = 1.0;   // capture 1.3x
 
 @implementation PGLiquidLens {
     UIView *_resting;
-    UIView *_glass;   // 4.0: OpenGlass (PGOpenGlassView) when it runs, else the older shader (PGLGView)
+    PGLGView *_glass;
     CADisplayLink *_link;
     NSMutableArray<NSValue *> *_pos;   // (x, y) samples
     NSMutableArray<NSNumber *> *_times;
@@ -327,34 +318,15 @@ static const double kLensSizeCoef = 1.6, kLensScaleCoef = 1.0;   // capture 1.3x
         _resting.backgroundColor = [UIColor colorWithWhite:1 alpha:0.3];
         _resting.layer.cornerCurve = kCACornerCurveContinuous;
         [self addSubview:_resting];
-        // 4.0: OpenGlass (mi11ion, MIT): Apple-tuned glass that captures the real layers under it
-        if ([PGOpenGlassView available]) {
-            PGOpenGlassView *og = [[PGOpenGlassView alloc] initWithFrame:CGRectZero];
-            OGGlassConfig c = OGGlassConfigDefault();
-            // the tab bar's lens: clear (OpenGlass's .clear style), a little magnification, colour on the rim
-            c.blurRadius = 1.2f;
-            c.refractionStrength = 1.0f;
-            c.edgeBandMultiplier = 0.22f;
-            c.chromeStrength = 5.0f;
-            c.zoom = 1.18f;
-            c.glassTintStrength = 0.10f;
-            c.edgeShadowStrength = 0.01f;
-            c.overallShadowStrength = 0.02f;
-            og.config = c;
-            _glass = og;
-        } else {
-            _glass = [[PGLGView alloc] initLens];
-        }
+        _glass = [[PGLGView alloc] initLens];
         _glass.alpha = 0;
         _pos = [NSMutableArray array]; _times = [NSMutableArray array];
     }
     return self;
 }
-- (PGLGView *)lg { return [_glass isKindOfClass:[PGLGView class]] ? (PGLGView *)_glass : nil; }
-- (BOOL)usesOpenGlass { return [_glass isKindOfClass:[PGOpenGlassView class]]; }
-- (void)setDrawUnder:(void (^)(CGContextRef))cb { _drawUnder = [cb copy]; self.lg.drawUnder = cb; }
-- (void)setCapturing:(void (^)(BOOL))cb { _capturing = [cb copy]; self.lg.capturing = cb; }
-- (void)setCaptureRoot:(UIView *)root { _captureRoot = root; self.lg.captureRoot = root; self.lg.hideWhileCapturing = self; }
+- (void)setDrawUnder:(void (^)(CGContextRef))cb { _drawUnder = [cb copy]; _glass.drawUnder = cb; }
+- (void)setCapturing:(void (^)(BOOL))cb { _capturing = [cb copy]; _glass.capturing = cb; }
+- (void)setCaptureRoot:(UIView *)root { _captureRoot = root; _glass.captureRoot = root; _glass.hideWhileCapturing = self; }
 - (UIColor *)restingColor { return _resting.backgroundColor; }
 - (void)setRestingColor:(UIColor *)c { _resting.backgroundColor = c; }
 - (void)layoutSubviews {
@@ -371,14 +343,14 @@ static const double kLensSizeCoef = 1.6, kLensScaleCoef = 1.0;   // capture 1.3x
         if (_glass) {
             _glass.frame = self.bounds; _glass.layer.cornerRadius = _resting.layer.cornerRadius; _glass.alpha = 0;
             _glass.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-            [self addSubview:_glass]; [self.lg setRunning:YES];
+            [self addSubview:_glass]; [_glass setRunning:YES];
         }
         [_pos removeAllObjects]; [_times removeAllObjects];
         [_link invalidate]; _link = [CADisplayLink displayLinkWithTarget:self selector:@selector(track)];
         _lastT = 0; _vel = 0;
         if (@available(iOS 15.0, *)) _link.preferredFrameRateRange = CAFrameRateRangeMake(80, 120, 120);
         [_link addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
-        void (^a)(void) = ^{ self->_resting.alpha = self->_glass ? 0 : 1; self->_glass.alpha = 1; if (along) along(); };   // 3.9.4: the glass carries its own body
+        void (^a)(void) = ^{ self->_resting.alpha = self->_glass ? 0.45 : 1; self->_glass.alpha = 1; if (along) along(); };
         if (animated) [UIView animateWithDuration:0.4 delay:0 usingSpringWithDamping:0.7 initialSpringVelocity:0 options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction animations:a completion:nil];
         else a();
     } else {
@@ -390,13 +362,13 @@ static const double kLensSizeCoef = 1.6, kLensScaleCoef = 1.0;   // capture 1.3x
         // 3.8.4: the glass fades before the lens shrinks under it (no double icon), and is always removed after
         if (animated) [UIView animateWithDuration:0.14 delay:0 options:UIViewAnimationOptionBeginFromCurrentState animations:^{ self->_glass.alpha = 0; } completion:nil];
         else _glass.alpha = 0;
-        UIView *gl = _glass;
+        PGLGView *gl = _glass;
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.6 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
             if (self->_lifted) return;
-            [gl.layer removeAllAnimations]; gl.alpha = 0; if ([gl isKindOfClass:[PGLGView class]]) [(PGLGView *)gl setRunning:NO]; [gl removeFromSuperview];
+            [gl.layer removeAllAnimations]; gl.alpha = 0; [gl setRunning:NO]; [gl removeFromSuperview];
             self->_resting.alpha = 1;
         });
-        void (^done)(BOOL) = ^(BOOL fin) { if (!fin || self->_lifted) return; [self.lg setRunning:NO]; [self->_glass removeFromSuperview]; };
+        void (^done)(BOOL) = ^(BOOL fin) { if (!fin || self->_lifted) return; [self->_glass setRunning:NO]; [self->_glass removeFromSuperview]; };
         if (animated) [UIView animateWithDuration:0.5 delay:0 usingSpringWithDamping:0.8 initialSpringVelocity:0 options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction animations:a completion:done];
         else { a(); done(YES); }
     }
