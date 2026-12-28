@@ -2198,7 +2198,15 @@ static UIView *BlueTwin(UIButton *b, BOOL plain) {
     UIImageView *i2 = [t viewWithTag:1]; UILabel *l2 = (UILabel *)[t viewWithTag:2];
     i2.hidden = !iv;
     // 4.0: a pre-coloured image (the OpenGlass capture reads layer contents, not the tint)
-    if (iv) { i2.image = [iv.image imageWithTintColor:col renderingMode:UIImageRenderingModeAlwaysOriginal]; i2.contentMode = iv.contentMode; i2.frame = iv.frame; i2.tintColor = col; }
+    // 4.0.1: drawn into a plain bitmap (a symbol image isn't a CGImage in its layer, so the capture missed it)
+    if (iv && iv.image) {
+        UIImage *sym = iv.image;
+        UIGraphicsImageRendererFormat *fmt = [UIGraphicsImageRendererFormat preferredFormat]; fmt.opaque = NO;
+        UIImage *bmp = [[[UIGraphicsImageRenderer alloc] initWithSize:sym.size format:fmt] imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
+            [[sym imageWithTintColor:col renderingMode:UIImageRenderingModeAlwaysOriginal] drawInRect:CGRectMake(0, 0, sym.size.width, sym.size.height)];
+        }];
+        i2.image = bmp; i2.contentMode = iv.contentMode; i2.frame = iv.frame;
+    }
     l2.hidden = !l;
     if (l) { l2.text = l.text; l2.font = l.font; l2.textAlignment = l.textAlignment; l2.frame = [l convertRect:l.bounds toView:b]; l2.textColor = col; l2.hidden = l.hidden; l2.alpha = l.alpha; }
     return t;
@@ -2371,9 +2379,22 @@ static void LensPulse(void) {
             }
             // 4.0: OpenGlass sees the layers themselves: the real tabs are left out of its view and the coloured
             // copies are put in (still hidden on screen), so only what's under the lens turns blue
+            UIView *barFill = nil;
             if (lens.usesOpenGlass) {
                 for (UIButton *b in items) b.layer.name = @"pg_skip";
                 for (UIView *t in twins) t.layer.name = @"pg_cap";
+                // 4.0.1: the bar's glass is a live blur, which the capture can't read (it came out black): a plain
+                // copy of its tone, hidden on screen, stands in for it in what the lens sees
+                if (bar) {
+                    for (UIView *v in c.subviews) if ([v.accessibilityIdentifier isEqualToString:@"pg_barfill"]) barFill = v;
+                    if (!barFill) { barFill = [UIView new]; barFill.accessibilityIdentifier = @"pg_barfill"; barFill.userInteractionEnabled = NO; barFill.layer.cornerCurve = kCACornerCurveContinuous; }
+                    [c insertSubview:barFill aboveSubview:bar];
+                    barFill.transform = CGAffineTransformIdentity;
+                    barFill.bounds = bar.bounds; barFill.center = bar.center; barFill.layer.cornerRadius = bar.bounds.size.height / 2;
+                    barFill.transform = bar.transform;   // the bar is already swelling
+                    barFill.backgroundColor = [Dyn([UIColor colorWithWhite:0.93 alpha:1], [UIColor colorWithWhite:0.16 alpha:1]) resolvedColorWithTraitCollection:c.traitCollection];
+                    barFill.layer.hidden = YES; barFill.layer.name = @"pg_cap";
+                }
             }
             lens.following = YES;
             [lens setLifted:YES animated:YES alongside:nil];
