@@ -2354,16 +2354,20 @@ static void LensPulse(void) {
             lens.drawUnder = ^(CGContextRef ctx) {
                 UIView *b3 = wbar; if (!b3) return;
                 CGRect rr = b3.frame;
-                CGContextSetFillColorWithColor(ctx, [UIColor colorWithWhite:0 alpha:0.38].CGColor);
+                CGContextSetFillColorWithColor(ctx, [UIColor colorWithWhite:0 alpha:0.6].CGColor);   // 4.1: beyond the bar
                 CGContextFillRect(ctx, CGRectInset(rr, -200, -200));
                 CGContextSetBlendMode(ctx, kCGBlendModeCopy);
-                CGContextSetFillColorWithColor(ctx, [UIColor colorWithWhite:1 alpha:0.06].CGColor);
+                // 4.1: the bar's own tone (its live blur can't be captured), so the lens shows the bar bent, not empty
+                CGContextSetFillColorWithColor(ctx, [Dyn([UIColor colorWithWhite:0.93 alpha:1], [UIColor colorWithWhite:0.16 alpha:1]) resolvedColorWithTraitCollection:b3.traitCollection].CGColor);
                 CGContextAddPath(ctx, [UIBezierPath bezierPathWithRoundedRect:rr cornerRadius:rr.size.height / 2].CGPath);
                 CGContextFillPath(ctx);
                 CGContextSetBlendMode(ctx, kCGBlendModeNormal);
             };
+            __weak PGLiquidLens *wlens = lens;
             lens.moved = ^(CGRect f) {
                 UIView *cc = wcont; if (!cc) return;
+                NSMutableArray *ir = [NSMutableArray array]; for (UIView *bt in wits) [ir addObject:[NSValue valueWithCGRect:bt.frame]];
+                wlens.itemRects = ir;
                 for (UIView *bt in wits) HoleMask(bt, [cc convertRect:CGRectInset(f, 3, 3) toView:bt]);
             };
             // the bar swells a little with the lens

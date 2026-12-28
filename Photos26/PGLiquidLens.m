@@ -49,21 +49,22 @@ static PGLGUniforms PGLGLensPreset(void) {
     // colour there) and a clear, slightly magnified middle
     // 3.8.7: matched to the iOS 26 Music tab bar: a thick rim that wraps the content round the edge with colour
     // fringes, nearly no magnification in the middle
-    u.glassThickness = 17;
-    u.refractiveIndex = 1.5f;
-    u.dispersionStrength = 12;
-    u.fresnelDistanceRange = 70;
-    u.fresnelIntensity = 0;
-    u.fresnelEdgeSharpness = 0;
-    u.glareDistanceRange = 30;
-    u.glareAngleConvergence = 0.1f;
-    u.glareOppositeSideBias = 1;
-    u.glareIntensity = 0.22f;
-    u.glareEdgeSharpness = -0.1f;
+    // 4.1: the UiUi / IPR lens model (see the shader): fields now mean
+    u.glassThickness = 14;          // page warp: depth of the bend from the rim (pt)
+    u.refractiveIndex = 10;         // page warp: how far it reaches at the rim (pt)
+    u.touchPoint = simd_make_float2(5, 16);   // glass bend: amount, depth (pt)
+    u.fresnelIntensity = 1.15f;     // the tabs under the lens grow by this
+    u.fresnelEdgeSharpness = 0.5f;  // softness (pt)
+    u.fresnelDistanceRange = 10;    // rim colour split: depth (pt)
+    u.dispersionStrength = 2.5f;    // rim colour split: amount (pt)
+    u.glareEdgeSharpness = 0.12f;   // shade from the top edge
+    u.glareIntensity = 0.55f;       // key light (upper left)
+    u.glareOppositeSideBias = 0.3f; // fill light (lower right)
     u.glareDirectionOffset = -(float)M_PI / 4;
+    u.materialTint = simd_make_float4(0, 0, 0, 0.18f);   // the faint dark line outside
     return u;
 }
-static const double kLensSizeCoef = 0.94, kLensScaleCoef = 1.0;   // 3.8.2: shows 86% of what is under it = ~1.16x magnified
+static const double kLensSizeCoef = 1.0, kLensScaleCoef = 1.0;   // 3.8.2: shows 86% of what is under it = ~1.16x magnified
 
 #pragma mark - renderer (shared device + pipeline)
 
@@ -142,6 +143,7 @@ static const double kLensSizeCoef = 0.94, kLensScaleCoef = 1.0;   // 3.8.2: show
 @property (nonatomic, weak) UIView *hideWhileCapturing;
 @property (nonatomic, copy) void (^capturing)(BOOL on);
 @property (nonatomic, copy) void (^drawUnder)(CGContextRef ctx);
+@property (nonatomic, copy) NSArray<NSValue *> *itemRects;   // 4.1: the tabs, in the lens's superview
 @end
 @implementation PGLGView {
     PGLGUniforms _base;
@@ -275,6 +277,14 @@ static const double kLensSizeCoef = 0.94, kLensScaleCoef = 1.0;   // 3.8.2: show
     u.shapeMergeSmoothness = 0.2f;
     u.rectangleCount = 1;
     u.rectangles[0] = simd_make_float4(0, 0, self.bounds.size.width, self.bounds.size.height);
+    // 4.1: the tabs under the lens (centre and half size in lens space, y up) so they can grow about their middles
+    UIView *host = self.superview.superview;
+    CGFloat bw = self.bounds.size.width, bh = self.bounds.size.height;
+    for (NSValue *v in self.itemRects) {
+        if (u.rectangleCount >= 4 || !host) break;
+        CGRect r = [self convertRect:v.CGRectValue fromView:host];
+        u.rectangles[u.rectangleCount++] = simd_make_float4((float)(CGRectGetMidX(r) - bw / 2), (float)(bh / 2 - CGRectGetMidY(r)), (float)(r.size.width / 2), (float)(r.size.height / 2));
+    }
     u.cornerRadius = self.layer.cornerRadius;
     memcpy(_uniforms.contents, &u, sizeof(u));
 }
@@ -325,6 +335,7 @@ static const double kLensSizeCoef = 0.94, kLensScaleCoef = 1.0;   // 3.8.2: show
     return self;
 }
 - (void)setDrawUnder:(void (^)(CGContextRef))cb { _drawUnder = [cb copy]; _glass.drawUnder = cb; }
+- (void)setItemRects:(NSArray<NSValue *> *)r { _itemRects = [r copy]; _glass.itemRects = r; }
 - (void)setCapturing:(void (^)(BOOL))cb { _capturing = [cb copy]; _glass.capturing = cb; }
 - (void)setCaptureRoot:(UIView *)root { _captureRoot = root; _glass.captureRoot = root; _glass.hideWhileCapturing = self; }
 - (UIColor *)restingColor { return _resting.backgroundColor; }
