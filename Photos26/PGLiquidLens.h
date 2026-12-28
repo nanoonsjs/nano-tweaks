@@ -15,6 +15,7 @@
 @property (nonatomic, strong) UIColor *barColor;
 @property (nonatomic, copy) void (^lowering)(void);   // 4.4: once, when the lens starts lowering onto its tab
 @property (nonatomic, copy) void (^landed)(void);     // 4.4: once, when it has fully landed
+@property (nonatomic, readonly) double expansion;   // 4.5: 0 resting .. 1 lifted (UiUi expansion spring)
 - (void)landAt:(CGRect)rest;   // 4.4: glide (still lifted) to this resting frame, then lower (UiUi's TabBar)
 + (BOOL)available;   // Metal shaders compiled
 - (void)setLifted:(BOOL)lifted animated:(BOOL)animated alongside:(void (^)(void))along;

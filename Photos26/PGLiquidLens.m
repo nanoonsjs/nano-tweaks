@@ -465,7 +465,8 @@ static PGFlexSpec PGFlexSpecFor(CGSize size) {
 - (void)setCaptureRoot:(UIView *)root { _captureRoot = root; _glass.captureRoot = root; _glass.hideWhileCapturing = self; }
 - (UIColor *)restingColor { return _resting.backgroundColor; }
 - (void)setRestingColor:(UIColor *)c { _resting.backgroundColor = c; }
-- (BOOL)lifted { return _link != nil; }   // lifted, or still landing
+- (BOOL)lifted { return _link != nil; }
+- (double)expansion { return _expansion.x; }   // lifted, or still landing
 - (void)layoutSubviews {
     [super layoutSubviews];
     _resting.frame = self.bounds;

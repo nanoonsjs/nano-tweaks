@@ -2157,7 +2157,49 @@ static void TabSetSeg(BOOL on) {
 // the lens hovered everything); the last switch asked for runs once the lens has landed
 static BOOL gLensBusy;
 static int gSegPending = -1;
+// 4.5: iOS 26: as the grid starts scrolling up, Library / Collections shrink a little with the finger (before the
+// bar turns into Years / Months / All); they spring back if the scroll stops short
+static CGFloat gPreShrink;
+static CFTimeInterval gPreShrinkAt;
+static NSArray<UIView *> *TabShrinkViews(UIView *c) {
+    NSMutableArray *a = [NSMutableArray array];
+    for (UIView *v in c.subviews) {
+        NSString *i = v.accessibilityIdentifier;
+        if ([i isEqualToString:@"tab_pill"] || [i isEqualToString:@"tab_lib"] || [i isEqualToString:@"tab_col"] || [i isEqualToString:@"tab_hl"] || [i hasSuffix:@"_blue"]) [a addObject:v];
+        else if ([v isKindOfClass:NSClassFromString(@"PGLiquidLens")] && !((PGLiquidLens *)v).lifted) [a addObject:v];
+    }
+    return a;
+}
+static UIView *TabPillIn(UIView *c) { for (UIView *v in c.subviews) if ([v.accessibilityIdentifier isEqualToString:@"tab_pill"]) return v; return nil; }
+static void TabPreShrink(CGFloat p, BOOL animated) {
+    UITabBar *tb = gTabBar; UIView *c = [tb viewWithTag:TAB_TAG]; UIView *pill = TabPillIn(c);
+    if (!c || !pill) return;
+    p = MAX(0, MIN(1, p));
+    if (fabs(p - gPreShrink) < 0.002 && !animated) return;
+    gPreShrink = p;
+    // about the pill's left middle, like iOS (it shrinks toward where it collapses)
+    CGPoint P = CGPointMake(CGRectGetMinX(pill.frame) + 30, CGRectGetMidY(pill.frame));
+    CGFloat sc = 1 - 0.07 * p;
+    void (^a)(void) = ^{
+        for (UIView *v in TabShrinkViews(c)) {
+            CGPoint q = v.center;
+            v.transform = p == 0 ? CGAffineTransformIdentity : CGAffineTransformMake(sc, 0, 0, sc, (q.x - P.x) * (sc - 1), (q.y - P.y) * (sc - 1));
+        }
+    };
+    if (animated) [UIView animateWithDuration:0.45 delay:0 usingSpringWithDamping:0.7 initialSpringVelocity:0 options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction animations:a completion:nil];
+    else [UIView performWithoutAnimation:a];
+    if (p > 0) {
+        gPreShrinkAt = CACurrentMediaTime();
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.22 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            if (gPreShrink > 0 && CACurrentMediaTime() - gPreShrinkAt >= 0.2) TabPreShrink(0, YES);
+        });
+    }
+}
 static void TabScrolled(CGFloat run, BOOL atBottom, BOOL nearBottom) {
+    if (!gLensBusy && !gTabSeg && !atBottom && !nearBottom) {
+        if (run < 0 && run > -30) TabPreShrink(-run / 30, NO);
+        else if (run >= 0 && gPreShrink > 0) TabPreShrink(0, YES);
+    }
     if (gLensBusy) {
         if (atBottom) gSegPending = 0;
         else if (!nearBottom && run < -30) gSegPending = 1;
@@ -2193,6 +2235,7 @@ static UIView *BlueTwin(UIButton *b, BOOL plain) {
     UIView *c = b.superview; NSString *ident = [b.accessibilityIdentifier stringByAppendingString:@"_blue"];
     UIView *t = nil;
     for (UIView *v in c.subviews) if ([v.accessibilityIdentifier isEqualToString:ident]) { t = v; break; }
+    if (t) t.transform = CGAffineTransformIdentity;   // 4.5: it may still be grown from the last lift
     UIImageView *iv = [b viewWithTag:1]; UILabel *l = (UILabel *)[b viewWithTag:2];
     if (!iv && !l) l = b.titleLabel;
     UIColor *col = plain ? GIcon() : [UIColor systemBlueColor];
@@ -2321,7 +2364,8 @@ static void LensPulse(void) {
     static CGFloat grabDX; static CGSize liftSz;
     if (st == UIGestureRecognizerStateBegan) {
         CGRect rest0 = segMode ? (shl && shl.alpha > 0.01 ? shl.frame : CGRectInset(under.frame, 4, 6)) : (lens.lifted ? CGRectInset(under.frame, 5, 5) : lens.frame);
-        liftSz = CGSizeMake(rest0.size.width + 16, rest0.size.height + 16);
+        // 4.5: iOS 26's lens is a tab + 16 pt wide and stands out above and below the bar
+        liftSz = segMode ? CGSizeMake(rest0.size.width + 16, rest0.size.height + 18) : CGSizeMake(under.frame.size.width + 16, under.frame.size.height + 14);
         grabDX = CGRectGetMidX(under.frame) - p.x;
     }
     CGFloat w = liftSz.width, h = liftSz.height;
@@ -2379,11 +2423,19 @@ static void LensPulse(void) {
                 wlens.itemRects = ir;
                 UIView *b4 = wbar; if (b4) wlens.barRect = b4.frame;
                 for (UIView *bt in wits) HoleMask(bt, [cc convertRect:CGRectInset(f, 3, 3) toView:bt]);
+                // 4.5: UiUi's TabBar ItemView: what's seen through the lens grows 16% as it lifts (iOS 26's bigger
+                // icons in the lens), on top of the bar's swell
+                CGFloat k = 1 + 0.16 * MAX(0, MIN(1, wlens.expansion)), sc = b4 ? 1.06 : 1;
+                CGPoint P = b4 ? b4.center : CGPointZero;
+                for (UIView *t in wtw) {
+                    CGPoint q = t.center;
+                    t.transform = CGAffineTransformMake(k * sc, 0, 0, k * sc, (q.x - P.x) * (sc - 1), (q.y - P.y) * (sc - 1));
+                }
             };
             // the bar swells a little with the lens
             if (bar) {
                 CGPoint P = CGPointMake(CGRectGetMidX(bar.frame), CGRectGetMidY(bar.frame)); CGFloat sc = 1.06;
-                NSMutableArray *grow = [NSMutableArray arrayWithObject:bar]; [grow addObjectsFromArray:items]; [grow addObjectsFromArray:twins];
+                NSMutableArray *grow = [NSMutableArray arrayWithObject:bar]; [grow addObjectsFromArray:items];
                 [UIView animateWithDuration:0.4 delay:0 usingSpringWithDamping:0.7 initialSpringVelocity:0 options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction animations:^{
                     for (UIView *v in grow) {
                         CGPoint q = v.center;
@@ -2417,7 +2469,7 @@ static void LensPulse(void) {
     lens.landed = ^{
         UIView *cc = wc2; PGLiquidLens *l = wl2; if (!cc || !l) return;
         l.moved = nil; l.capturing = nil; l.drawUnder = nil;
-        for (UIView *v in cc.subviews) if ([v.accessibilityIdentifier hasSuffix:@"_blue"]) v.layer.hidden = YES;
+        for (UIView *v in cc.subviews) if ([v.accessibilityIdentifier hasSuffix:@"_blue"]) { v.layer.hidden = YES; v.transform = CGAffineTransformIdentity; }
         for (UIView *t in wits2) { t.layer.hidden = NO; t.layer.mask = nil; }
         [cc sendSubviewToBack:l]; for (UIView *v in cc.subviews) if ([v isKindOfClass:[PGGlass class]]) [cc sendSubviewToBack:v];
         gLensBusy = NO;
@@ -2438,12 +2490,12 @@ static UIButton *TabItem(UIView *c, NSString *ident, NSString *sym, NSString *ti
     for (UIView *v in c.subviews) if ([v isKindOfClass:[UIButton class]] && [v.accessibilityIdentifier isEqualToString:ident]) return (UIButton *)v;
     UIButton *b = [UIButton buttonWithType:UIButtonTypeCustom];
     b.accessibilityIdentifier = ident;
-    UIImageView *iv = [[UIImageView alloc] initWithImage:[[UIImage systemImageNamed:sym withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:title ? 21 : 22 weight:UIImageSymbolWeightSemibold]] imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate]];
+    UIImageView *iv = [[UIImageView alloc] initWithImage:[[UIImage systemImageNamed:sym withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:title ? 23 : 23 weight:UIImageSymbolWeightSemibold]] imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate]];
     iv.tag = 1; iv.contentMode = UIViewContentModeCenter; iv.userInteractionEnabled = NO;
     [b addSubview:iv];
     if (title) {
         UILabel *l = [UILabel new]; l.tag = 2; l.text = title; l.textAlignment = NSTextAlignmentCenter; l.userInteractionEnabled = NO;
-        l.font = [UIFont systemFontOfSize:11 weight:UIFontWeightSemibold];
+        l.font = [UIFont systemFontOfSize:12 weight:UIFontWeightSemibold];
         [b addSubview:l];
     }
     [b addTarget:[PGTabTarget shared] action:action forControlEvents:UIControlEventTouchUpInside];
@@ -2455,8 +2507,8 @@ static void PlaceItem(UIButton *b, CGRect r, BOOL showTitle) {
     b.frame = r;
     UIImageView *iv = [b viewWithTag:1]; UILabel *l = (UILabel *)[b viewWithTag:2];
     if (l && showTitle) {
-        iv.frame = CGRectMake(0, r.size.height / 2 - 20, r.size.width, 26);
-        l.frame = CGRectMake(0, r.size.height / 2 + 7, r.size.width, 14);
+        iv.frame = CGRectMake(0, r.size.height / 2 - 22, r.size.width, 28);
+        l.frame = CGRectMake(0, r.size.height / 2 + 7, r.size.width, 15);
         l.alpha = 1;
     } else { iv.frame = b.bounds; l.frame = CGRectMake(0, r.size.height / 2 + 7, r.size.width, 14); l.alpha = 0; }
 }
@@ -2525,7 +2577,7 @@ static void LayoutTab26(UITabBar *tb, BOOL animated) {
     if (tb.subviews.lastObject != c) [tb bringSubviewToFront:c];
     if (tb.clipsToBounds) tb.clipsToBounds = NO;
     c.frame = tb.bounds;
-    CGFloat W = tb.bounds.size.width, H = tb.bounds.size.height, row = 60, side = 20;
+    CGFloat W = tb.bounds.size.width, H = tb.bounds.size.height, row = 64, side = 20;   // 4.5: 64 (iOS 26)
     CGFloat bottom = H - (tb.safeAreaInsets.bottom > 0 ? 22 : 8), y = bottom - row;
     BOOL seg = gTabSeg && LibSelected() && TabOwnsSeg();
     UIViewController *sel = tbc.selectedViewController;
@@ -2603,7 +2655,58 @@ static void LayoutTab26(UITabBar *tb, BOOL animated) {
             lens.frame = src.frame; lens.alpha = src.alpha; lens.restingColor = hlc; hl.alpha = 0; shl.alpha = 0;
         }
     };
-    if (animated) [UIView animateWithDuration:0.55 delay:0 usingSpringWithDamping:0.72 initialSpringVelocity:0.6 options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState animations:^{ apply(); [c layoutIfNeeded]; } completion:nil];
+    static int lastSeg = -1;
+    BOOL segChanged = animated && lastSeg >= 0 && lastSeg != (int)seg && !lens.lifted;
+    lastSeg = seg;
+    if (segChanged) {
+        // 4.5: iOS 26's switch. Tabs -> Years / Months / All: the pill shrinks into the Library circle (the labels
+        // and Collections go first), then the Years / Months / All bar rises in from below, growing as it comes.
+        // Back: they drop away below and the pill grows back out of the circle.
+        NSMutableArray<UIView *> *row2 = [NSMutableArray arrayWithObjects:segG, shl, nil];
+        [row2 addObjectsFromArray:segBs];
+        if (lens) [row2 addObject:lens];
+        CGAffineTransform low = CGAffineTransformConcat(CGAffineTransformMakeScale(0.86, 0.86), CGAffineTransformMakeTranslation(0, 26));
+        NSMutableArray *oldF = [NSMutableArray array], *oldA = [NSMutableArray array];
+        for (UIView *v in row2) { [oldF addObject:[NSValue valueWithCGRect:v.frame]]; [oldA addObject:@(v.alpha)]; }
+        gPreShrink = 0;
+        [UIView animateWithDuration:seg ? 0.4 : 0.55 delay:seg ? 0 : 0.06 usingSpringWithDamping:seg ? 0.9 : 0.76 initialSpringVelocity:0 options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState animations:^{
+            apply();
+            for (UIView *v in TabShrinkViews(c)) if (![row2 containsObject:v]) v.transform = CGAffineTransformIdentity;
+            [c layoutIfNeeded];
+        } completion:nil];
+        // the labels leave fast
+        if (seg) {
+            UILabel *ll = (UILabel *)[bLib viewWithTag:2], *cl = (UILabel *)[bCol viewWithTag:2];
+            [ll.layer removeAllAnimations]; [bCol.layer removeAllAnimations]; [cl.layer removeAllAnimations];
+            [UIView animateWithDuration:0.12 delay:0 options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionCurveEaseOut animations:^{ ll.alpha = 0; bCol.alpha = 0; } completion:nil];
+        }
+        NSMutableArray *newF = [NSMutableArray array], *newA = [NSMutableArray array];
+        for (UIView *v in row2) { [v.layer removeAllAnimations]; [newF addObject:[NSValue valueWithCGRect:v.frame]]; [newA addObject:@(v.alpha)]; }
+        if (seg) {
+            [UIView performWithoutAnimation:^{
+                for (UIView *v in row2) { v.transform = low; v.alpha = 0; }
+            }];
+            [UIView animateWithDuration:0.55 delay:0.1 usingSpringWithDamping:0.72 initialSpringVelocity:0 options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState animations:^{
+                for (NSUInteger i = 0; i < row2.count; i++) { row2[i].transform = CGAffineTransformIdentity; row2[i].alpha = [newA[i] doubleValue]; }
+            } completion:nil];
+        } else {
+            [UIView performWithoutAnimation:^{
+                for (NSUInteger i = 0; i < row2.count; i++) { UIView *v = row2[i]; v.transform = CGAffineTransformIdentity; v.frame = [oldF[i] CGRectValue]; v.alpha = [oldA[i] doubleValue]; }
+            }];
+            [UIView animateWithDuration:0.2 delay:0 options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionCurveEaseIn animations:^{
+                for (UIView *v in row2) { v.transform = low; v.alpha = 0; }
+            } completion:^(BOOL f) {
+                [UIView performWithoutAnimation:^{
+                    for (NSUInteger i = 0; i < row2.count; i++) { UIView *v = row2[i]; v.transform = CGAffineTransformIdentity; v.frame = [newF[i] CGRectValue]; v.alpha = 0; }
+                }];
+                // what belongs in the tabs (the lens as Library / Collections' highlight) fades in where it lands
+                [UIView animateWithDuration:0.22 delay:0 options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionCurveEaseOut animations:^{
+                    for (NSUInteger i = 0; i < row2.count; i++) row2[i].alpha = [newA[i] doubleValue];
+                } completion:nil];
+            }];
+        }
+    }
+    else if (animated) [UIView animateWithDuration:0.55 delay:0 usingSpringWithDamping:0.72 initialSpringVelocity:0.6 options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState animations:^{ apply(); [c layoutIfNeeded]; } completion:nil];
     else {
         BOOL hovering = lens.lifted;
         if (!pill.layer.animationKeys.count && !hovering) apply();
