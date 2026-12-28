@@ -1,0 +1,9 @@
+Package: com.nano.nanoshot
+Name: NanoShot
+Version: 1.0
+Architecture: iphoneos-arm
+Description: Developer tool: `nanoshot` saves a screenshot of the whole screen to /var/mobile/Library/NanoShot/shot.png (so tweaks can be checked over SSH). Made by nano.
+Maintainer: nano
+Author: nano
+Section: Development
+Depends: mobilesubstrate

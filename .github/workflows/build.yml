@@ -51,6 +51,9 @@ jobs:
             if [ $? -ne 0 ]; then cat "build-$p-rootful.log"; grep -E "error" "build-$p-rootful.log" | head -15 | sed 's/^/::error::/'; exit 2; fi
             cp "$p"/packages/*_iphoneos-arm.deb out/ || { echo "::error::no rootful deb for $p"; ls "$p/packages"; exit 3; }
           done
+          # NanoShot (dev tool for testing over SSH, rootless only): a failure here doesn't stop the release
+          rm -rf NanoShot/packages
+          (cd NanoShot && gmake clean package FINALPACKAGE=1) > build-NanoShot.log 2>&1 && cp NanoShot/packages/*.deb out/ || { cat build-NanoShot.log | tail -30; echo "::warning::NanoShot failed"; }
           # NanoMirror (iPhone side): a failure here doesn't stop the tweaks' release
           for scheme in rootless rootful; do
             rm -rf NanoMirror/packages
