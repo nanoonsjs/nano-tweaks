@@ -82,6 +82,11 @@ static const double kLensSizeCoef = 1.0, kLensScaleCoef = 1.0;   // 3.8.2: shows
         if (x.device) {
             NSError *err = nil;
             id<MTLLibrary> lib = [x.device newLibraryWithSource:kPGLiquidShaderSource options:nil error:&err];
+            // 4.1: the compile result where it can be read over SSH (Photos' tmp folder)
+            @try {
+                NSString *msg = lib ? (err ? [@"ok with warnings\n" stringByAppendingString:err.localizedDescription] : @"ok") : (err.localizedDescription ?: @"failed");
+                [msg writeToFile:[NSTemporaryDirectory() stringByAppendingPathComponent:@"pg_shader.txt"] atomically:YES encoding:NSUTF8StringEncoding error:nil];
+            } @catch (__unused id e) {}
             id<MTLFunction> v = [lib newFunctionWithName:@"fullscreenQuad"], f = [lib newFunctionWithName:@"liquidGlassEffect"];
             if (v && f) {
                 MTLRenderPipelineDescriptor *d = [MTLRenderPipelineDescriptor new];
