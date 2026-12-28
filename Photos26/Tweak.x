@@ -1981,6 +1981,9 @@ static void FramePhoto(UIToolbar *tb, BOOL live) {
     CGFloat H = tv.bounds.size.height, W = tv.bounds.size.width;
     CATransform3D t = CATransform3DIdentity;
     CGFloat radius = 0;
+    // 4.6.1: a rounded window on the tiling view itself (its mask isn't scaled by the sublayerTransform): the
+    // photo's corners are always round (new tiles too) and the next / previous photos stay outside it
+    CGRect clip = tv.bounds; CGFloat clipR = 0;
     if (want && H > 0) {
         CGFloat top = nb.window ? CGRectGetMaxY([nb convertRect:nb.bounds toView:nil]) + 10 : w.safeAreaInsets.top + 64;
         UIView *film = FindFilmstrip(w, 0);
@@ -1992,8 +1995,11 @@ static void FramePhoto(UIToolbar *tb, BOOL live) {
         CGPoint cWin = [tv.superview convertPoint:tv.center toView:nil];
         t = CATransform3DScale(CATransform3DMakeTranslation(0, (top + bottom) / 2 - cWin.y, 0), sc, sc, 1);
         radius = 26 / sc;
+        CGFloat ty = (top + bottom) / 2 - cWin.y;
+        clip = CGRectMake(W / 2 - W * sc / 2, H / 2 + ty - H * sc / 2, W * sc, H * sc); clipR = 26;
     }
-    if (CATransform3DEqualToTransform(tv.layer.sublayerTransform, t) && gFramed == want) return;
+    CAShapeLayer *mk = [tv.layer.mask isKindOfClass:[CAShapeLayer class]] && [tv.layer.mask.name isEqualToString:@"pg.clip"] ? (CAShapeLayer *)tv.layer.mask : nil;
+    if (CATransform3DEqualToTransform(tv.layer.sublayerTransform, t) && gFramed == want && (mk || !want)) return;
     BOOL changed = gFramed != want; gFramed = want;
     CALayer *L = tv.layer;
     if (changed && tv.window) {
@@ -2005,9 +2011,17 @@ static void FramePhoto(UIToolbar *tb, BOOL live) {
         a.mass = 1; a.stiffness = pow(2 * M_PI / 0.42, 2); a.damping = 2 * 0.86 * sqrt(a.stiffness);
         a.duration = a.settlingDuration;
         [L addAnimation:a forKey:@"pg.frame"];
+        if (!mk) { mk = [CAShapeLayer layer]; mk.name = @"pg.clip"; mk.frame = tv.bounds; mk.path = [UIBezierPath bezierPathWithRect:tv.bounds].CGPath; L.mask = mk; }
+        CASpringAnimation *b = [a copy]; b.keyPath = @"path";
+        CAShapeLayer *pm = (CAShapeLayer *)mk.presentationLayer;
+        b.fromValue = (__bridge id)(pm ? pm.path : mk.path);
+        b.toValue = (__bridge id)[UIBezierPath bezierPathWithRoundedRect:clip cornerRadius:clipR].CGPath;
+        [mk addAnimation:b forKey:@"pg.clip"];
     } else [L removeAnimationForKey:@"pg.frame"];
     [CATransaction begin]; [CATransaction setDisableActions:YES];
     L.sublayerTransform = t;
+    if (!mk && want) { mk = [CAShapeLayer layer]; mk.name = @"pg.clip"; L.mask = mk; }
+    if (mk) { mk.frame = tv.bounds; mk.path = [UIBezierPath bezierPathWithRoundedRect:clip cornerRadius:clipR].CGPath; }
     for (UIView *tile in tv.subviews) {
         if (tile.bounds.size.height < 200) continue;
         tile.layer.cornerRadius = radius; tile.layer.masksToBounds = radius > 0;
