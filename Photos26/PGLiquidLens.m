@@ -164,7 +164,7 @@ static const double kLensSizeCoef = 1.0, kLensScaleCoef = 1.0;   // 3.8.2: shows
         _uniforms = [r.device newBufferWithLength:sizeof(PGLGUniforms) options:0];
         CVMetalTextureCacheCreate(kCFAllocatorDefault, NULL, r.device, NULL, &_cache);
         _backdrop = [PGLGBackdropView new];
-        _shadow = [PGLGShadowView new]; [self addSubview:_shadow];
+        _shadow = nil;   // 4.5.3: its ring-shaped shadow, offset 5.5 pt down, read as a second lens (UiUi's inner shadow is in the shader)
         self.colorPixelFormat = MTLPixelFormatBGRA8Unorm;
         self.opaque = NO; self.layer.opaque = NO; self.backgroundColor = UIColor.clearColor;
         self.userInteractionEnabled = NO;
