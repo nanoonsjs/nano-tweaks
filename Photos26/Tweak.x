@@ -2153,7 +2153,16 @@ static void TabSetSeg(BOOL on) {
     if (on == gTabSeg || (on && !LibSelected())) return;
     gTabSeg = on; UITabBar *tb = gTabBar; if (tb) LayoutTab26(tb, YES);
 }
+// 4.4.1: while the lens is held or landing, scrolling doesn't switch the bar (it switched under the finger and
+// the lens hovered everything); the last switch asked for runs once the lens has landed
+static BOOL gLensBusy;
+static int gSegPending = -1;
 static void TabScrolled(CGFloat run, BOOL atBottom, BOOL nearBottom) {
+    if (gLensBusy) {
+        if (atBottom) gSegPending = 0;
+        else if (!nearBottom && run < -30) gSegPending = 1;
+        return;
+    }
     if (atBottom) { TabSetSeg(NO); return; }
     // 3.9.3: at the bottom it stays Library / Collections, even while a finger pulls the grid up a little
     if (nearBottom) return;
@@ -2304,6 +2313,7 @@ static void LensPulse(void) {
         CGRect span = CGRectUnion(first.frame, last.frame);
         active = CGRectContainsPoint(CGRectInset(span, -8, -10), p);
         if (!active) return;
+        gLensBusy = YES;
     } else if (!active) return;
     if (st >= UIGestureRecognizerStateEnded) active = NO;
     // 4.4: UiUi's TabBar: lifted = the resting lens + 16 pt each way, and the lens keeps where in the tab it was
@@ -2393,8 +2403,13 @@ static void LensPulse(void) {
     for (UIButton *b in items) TintAny(b, !segMode && b == under);
     NSHashTable *wits2 = [NSHashTable weakObjectsHashTable]; for (UIView *t in items) [wits2 addObject:t];
     __weak UIView *wc2 = c; __weak PGLiquidLens *wl2 = lens;
+    // 4.4.1: as it lowers it goes back under the items (its resting fill was covering the icon / Years Months All
+    // until it fully landed), and the items come back whole
     lens.lowering = ^{
-        UIView *cc = wc2; if (!cc) return;
+        UIView *cc = wc2; PGLiquidLens *l = wl2; if (!cc) return;
+        l.moved = nil;
+        for (UIView *t in wits2) { t.layer.hidden = NO; t.layer.mask = nil; }
+        if (l) { [cc sendSubviewToBack:l]; for (UIView *v in cc.subviews) if ([v isKindOfClass:[PGGlass class]]) [cc sendSubviewToBack:v]; }
         [UIView animateWithDuration:0.45 delay:0 usingSpringWithDamping:0.75 initialSpringVelocity:0 options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction animations:^{
             for (UIView *v in cc.subviews) if (!CGAffineTransformIsIdentity(v.transform) && ![v isKindOfClass:[PGLiquidLens class]]) v.transform = CGAffineTransformIdentity;
         } completion:nil];
@@ -2405,6 +2420,11 @@ static void LensPulse(void) {
         for (UIView *v in cc.subviews) if ([v.accessibilityIdentifier hasSuffix:@"_blue"]) v.layer.hidden = YES;
         for (UIView *t in wits2) { t.layer.hidden = NO; t.layer.mask = nil; }
         [cc sendSubviewToBack:l]; for (UIView *v in cc.subviews) if ([v isKindOfClass:[PGGlass class]]) [cc sendSubviewToBack:v];
+        gLensBusy = NO;
+        UITabBar *tb = gTabBar;
+        BOOL on = gSegPending == 1, want = gSegPending >= 0 && on != gTabSeg; gSegPending = -1;
+        if (want) TabSetSeg(on);
+        if (!want || on == !gTabSeg) { if (tb) LayoutTab26(tb, YES); }
     };
     [lens landAt:to];
     if (st == UIGestureRecognizerStateEnded) {
@@ -2858,14 +2878,23 @@ static void SearchMorphOut(void (^done)(void)) {
     UIView *left = nil, *pill = nil, *x = nil;
     for (UIView *v in gSearchRow.subviews) { NSString *i = v.accessibilityIdentifier; if ([i isEqualToString:@"s_left"]) left = v; else if ([i isEqualToString:@"s_pill"]) pill = v; else if ([i isEqualToString:@"s_x"]) x = v; }
     for (UIView *v in pill.subviews) if (v.tag == 8 || v.tag == 9) v.hidden = YES;
+    // 4.4.1: the same morph as holding the search row: the left circle grows into the tab pill while the real
+    // tabs (Library, Collections, their highlight) fade in over it (it used to show just the circle's icon and
+    // then pop the tabs in at the end)
+    UITabBar *tb0 = gTabBar; UIView *c0 = [tb0 viewWithTag:TAB_TAG];
+    c0.alpha = 0;
     [UIView animateWithDuration:0.42 delay:0 usingSpringWithDamping:0.82 initialSpringVelocity:0 options:UIViewAnimationOptionBeginFromCurrentState animations:^{
         SetFrame(left, pr); left.alpha = 1; [left viewWithTag:7].frame = left.bounds;
         SetFrame(pill, sr); [pill viewWithTag:7].frame = pill.bounds;
         SetFrame(x, sr); x.alpha = 0;
+    } completion:nil];
+    UIView *row = gSearchRow;
+    [UIView animateWithDuration:0.22 delay:0.16 options:UIViewAnimationOptionCurveEaseOut animations:^{
+        c0.alpha = 1; row.alpha = 0;
     } completion:^(BOOL f) {
         UITabBar *tb = gTabBar; UIView *c = [tb viewWithTag:TAB_TAG];
         c.alpha = 1;
-        [gSearchRow removeFromSuperview]; gSearchRow = nil;
+        if (gSearchRow == row) { [gSearchRow removeFromSuperview]; gSearchRow = nil; }
         if (done) done();
     }];
 }

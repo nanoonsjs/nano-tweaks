@@ -431,7 +431,7 @@ static PGFlexSpec PGFlexSpecFor(CGSize size) {
     BOOL _liftedState;        // LiquidLensView's lifted_
     BOOL _releasePending;     // TabBar's releaseLensWhenNearTarget_
     BOOL _dragged;            // the finger has moved since the lift (TabBar: GestureState::Changed)
-    double _liftTime, _unliftDeadline;
+    double _liftTime, _unliftDeadline, _landTime, _lowerTime;
     CGSize _restSize, _liftSize;
     PGSpringState _x, _y, _expansion, _lift;
     PGSpringState _flex[4];   // scale x, scale y, translation x, translation y
@@ -482,6 +482,7 @@ static PGFlexSpec PGFlexSpecFor(CGSize size) {
 // on 0.4 / 1)
 - (void)retarget:(BOOL)lifted {
     _liftedState = lifted;
+    _lowerTime = lifted ? 0 : CACurrentMediaTime();
     PGSpring g = PGSpringMake(0.25, 1);
     PGSSRetarget(&_expansion, lifted ? 1 : 0, g, 0);
     PGSSRetarget(&_lift, lifted ? 1 : 0, lifted ? g : PGSpringMake(0.4, 1), 0);
@@ -527,6 +528,7 @@ static PGFlexSpec PGFlexSpecFor(CGSize size) {
     PGSSRetarget(&_x, CGRectGetMidX(rest), _x.s, 0);
     PGSSRetarget(&_y, CGRectGetMidY(rest), _y.s, 0);
     _releasePending = _liftedState;
+    _landTime = CACurrentMediaTime();
     [self requestRelease];
 }
 - (void)requestRelease {
@@ -619,11 +621,17 @@ static PGFlexSpec PGFlexSpecFor(CGSize size) {
         self->_resting.alpha = 1 - L < 1.0 / 512 ? 0 : 1 - L;
     }];
     if (self.moved) self.moved(r);
+    // 4.4.1: never left half-landed (a glide that can't get within 8 pt lowers anyway; a lowering always ends)
+    if (_releasePending && _landTime > 0 && now - _landTime > 0.8) { _releasePending = NO; _unliftDeadline = 0; [self retarget:NO]; void (^l)(void) = _lowering; _lowering = nil; if (l) l(); }
+    if (!_liftedState && _lowerTime > 0 && now - _lowerTime > 1.2) { [self finishLanding]; return; }
     BOOL pending = _liftedState || _releasePending || _unliftDeadline > 0 || ex || li || moving || _flexActive || !flexSettled;
     if (!pending) [self finishLanding];
 }
 - (void)finishLanding {
-    [_link invalidate]; _link = nil;
+    [_link invalidate]; _link = nil; _lowerTime = 0; _landTime = 0;
+    _liftedState = NO; _releasePending = NO; _unliftDeadline = 0; _flexActive = NO;
+    PGSSSnap(&_expansion, 0); PGSSSnap(&_lift, 0); for (int i = 0; i < 4; i++) PGSSSnap(&_flex[i], i < 2 ? 1 : 0);
+    void (^lw)(void) = _lowering; _lowering = nil; if (lw) lw();
     _glass.alpha = 0; [_glass setRunning:NO]; [_glass removeFromSuperview];
     _resting.alpha = 1;
     _liftSize = CGSizeZero; _targetFrame = CGRectZero;
