@@ -2297,6 +2297,15 @@ static void LensPulse(void) {
     UIButton *under = items.firstObject; CGFloat best = CGFLOAT_MAX;
     for (UIButton *b in items) { CGFloat d = fabs(CGRectGetMidX(b.frame) - p.x); if (d < best) { best = d; under = b; } }
     UIButton *first = items.firstObject, *last = items.lastObject;
+    // 4.0.3: a hold only lifts the lens when it starts on the tabs it moves across (holding the search circle
+    // used to grab the nearest tab or Years / Months / All)
+    static BOOL active;
+    if (st == UIGestureRecognizerStateBegan) {
+        CGRect span = CGRectUnion(first.frame, last.frame);
+        active = CGRectContainsPoint(CGRectInset(span, -8, -10), p);
+        if (!active) return;
+    } else if (!active) return;
+    if (st >= UIGestureRecognizerStateEnded) active = NO;
     // 3.8.8: just a bit wider and taller than a tab
     CGFloat w = first.frame.size.width + (segMode ? 4 : 6), h = first.frame.size.height + (segMode ? 4 : 12);
     CGFloat x0 = CGRectGetMinX(first.frame) - 3, x1 = CGRectGetMaxX(last.frame) + 3 - w;
@@ -2676,6 +2685,7 @@ static void SearchFocus(void) {
 }
 static void SearchLayout(NSTimeInterval dur, UIViewAnimationOptions curve);
 static void SearchMorphOut(void (^done)(void));
+static void SearchMorphHold(UIView *tabs);
 @interface PGSearchTarget : NSObject
 + (instancetype)shared;
 @end
@@ -2694,9 +2704,9 @@ static void SearchMorphOut(void (^done)(void));
     gKbTop = ([n.name isEqualToString:UIKeyboardWillHideNotification] || e.origin.y >= H - 1 || e.size.height < 10) ? 0 : e.origin.y;
     NSTimeInterval d = [n.userInfo[UIKeyboardAnimationDurationUserInfoKey] doubleValue];
     UIViewAnimationOptions cv = [n.userInfo[UIKeyboardAnimationCurveUserInfoKey] unsignedIntegerValue] << 16;
-    if (gSearchRow) SearchLayout(d > 0 ? d : 0.25, cv);
+    if (gSearchRow && !gSearchHold) SearchLayout(d > 0 ? d : 0.25, cv);
 }
-- (void)text:(NSNotification *)n { if (gSearchRow) SearchLayout(0, 0); }
+- (void)text:(NSNotification *)n { if (gSearchRow && !gSearchHold) SearchLayout(0, 0); }
 - (void)pill:(id)s { SearchFocus(); }
 - (void)back:(id)s {
     UISearchBar *sb = SearchBarOf(gVCSearch);
@@ -2720,7 +2730,9 @@ static void SearchMorphOut(void (^done)(void));
     if (g.state == UIGestureRecognizerStateBegan) {
         gSearchHold = YES;
         UISearchBar *sb = SearchBarOf(gVCSearch); if (sb.searchTextField.isFirstResponder) [sb.searchTextField resignFirstResponder];
-        [UIView animateWithDuration:0.25 animations:^{ gSearchRow.alpha = 0; c.alpha = 1; }];
+        // 4.0.3: the search row turns back into the tab bar (left circle grows into the tabs, the pill shrinks
+        // into the search circle) and the real tabs take over at the end, instead of a crossfade
+        SearchMorphHold(c);
     }
     [[PGTabTarget shared] hoverIn:c at:[g locationInView:c] state:g.state];
     if (g.state >= UIGestureRecognizerStateEnded) {
@@ -2843,6 +2855,25 @@ static void SearchMorphOut(void (^done)(void)) {
         c.alpha = 1;
         [gSearchRow removeFromSuperview]; gSearchRow = nil;
         if (done) done();
+    }];
+}
+static void SearchMorphHold(UIView *tabs) {
+    CGRect pr, sr;
+    if (!gSearchRow || !TabRects(&pr, &sr)) { tabs.alpha = 1; gSearchRow.alpha = 0; return; }
+    UIView *left = nil, *pill = nil, *x = nil;
+    for (UIView *v in gSearchRow.subviews) { NSString *i = v.accessibilityIdentifier; if ([i isEqualToString:@"s_left"]) left = v; else if ([i isEqualToString:@"s_pill"]) pill = v; else if ([i isEqualToString:@"s_x"]) x = v; }
+    for (UIView *v in pill.subviews) if (v.tag == 8 || v.tag == 9) v.hidden = YES;
+    tabs.alpha = 0;
+    [UIView animateWithDuration:0.38 delay:0 usingSpringWithDamping:0.82 initialSpringVelocity:0 options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction animations:^{
+        SetFrame(left, pr); left.alpha = 1; [left viewWithTag:7].frame = left.bounds;
+        SetFrame(pill, sr); [pill viewWithTag:7].frame = pill.bounds;
+        SetFrame(x, sr); x.alpha = 0;
+    } completion:nil];
+    // the real tabs (and the lens) fade in over the morph as it lands
+    [UIView animateWithDuration:0.2 delay:0.16 options:UIViewAnimationOptionCurveEaseOut | UIViewAnimationOptionAllowUserInteraction animations:^{
+        tabs.alpha = 1; gSearchRow.alpha = 0;
+    } completion:^(BOOL f) {
+        for (UIView *v in pill.subviews) if (v.tag == 8 || v.tag == 9) v.hidden = NO;
     }];
 }
 static void SearchTick(UIWindow *w) {
