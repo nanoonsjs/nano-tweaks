@@ -1950,7 +1950,8 @@ static void FramePhoto(UIToolbar *tb, BOOL live) {
         gBigTiling = tv;
     }
     if (!tv) return;
-    BOOL want = live && gEnabled && gFramePref && w && Shown(tb);
+    // 4.6.3: off: Apple's own photo viewer layout (this only puts back anything an older version framed)
+    BOOL want = NO; (void)gFramePref; (void)Shown;
     // only a photo / video that fills the screen top to bottom gets framed (squares and wide ones stay as they are)
     UIView *contentTile = nil;
     if (want) {
