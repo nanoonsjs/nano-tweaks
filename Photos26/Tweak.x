@@ -1954,43 +1954,67 @@ static void FramePhoto(UIToolbar *tb, BOOL live) {
     // only a photo / video that fills the screen top to bottom gets framed (squares and wide ones stay as they are)
     UIView *contentTile = nil;
     if (want) {
-        CGFloat untransformed = ContentHeight(tv, w, &contentTile) / MAX(0.01, tv.transform.d);
+        CGFloat untransformed = ContentHeight(tv, w, &contentTile) / MAX(0.01, tv.layer.sublayerTransform.m22 * tv.transform.d);
         if (untransformed < w.bounds.size.height * 0.9) want = NO;
     }
+    // 4.6: the frame is drawn with the tiling view's sublayerTransform (pure drawing) instead of its transform: the
+    // transform changed the photo pager's geometry, so tall (screen-shaped) photos and videos panned instead of
+    // going to the next one. It also never flips while you're swiping between photos or zoomed into one.
+    if (!CGAffineTransformIsIdentity(tv.transform)) [UIView performWithoutAnimation:^{ tv.transform = CGAffineTransformIdentity; }];
+    BOOL moving = NO;
+    for (UIView *p = tv; p && !moving; p = p.superview)
+        if ([p isKindOfClass:[UIScrollView class]]) { UIScrollView *sv = (UIScrollView *)p; moving = sv.isDragging || sv.isDecelerating || sv.isTracking; }
+    if (want && contentTile) {
+        NSMutableArray *q = [NSMutableArray arrayWithObject:contentTile]; int n = 0;
+        while (q.count && n++ < 120) {
+            UIView *v = q.firstObject; [q removeObjectAtIndex:0];
+            if ([v isKindOfClass:[UIScrollView class]]) {
+                UIScrollView *sv = (UIScrollView *)v;
+                if (sv.zoomScale > sv.minimumZoomScale + 0.01 || sv.isZooming || sv.isZoomBouncing) want = NO;
+                if (sv.isDragging || sv.isDecelerating) moving = YES;
+            }
+            [q addObjectsFromArray:v.subviews];
+        }
+    }
+    if (live && moving && want != gFramed) return;   // decide again once the swipe settles
     UINavigationBar *nb = gNavBar;
     CGFloat H = tv.bounds.size.height, W = tv.bounds.size.width;
-    CGAffineTransform t = CGAffineTransformIdentity;
+    CATransform3D t = CATransform3DIdentity;
     CGFloat radius = 0;
     if (want && H > 0) {
         CGFloat top = nb.window ? CGRectGetMaxY([nb convertRect:nb.bounds toView:nil]) + 10 : w.safeAreaInsets.top + 64;
         UIView *film = FindFilmstrip(w, 0);
         CGFloat bottom = film ? [film convertRect:film.bounds toView:nil].origin.y - 6 : [tb convertRect:tb.bounds toView:nil].origin.y - 60;
-        // keep the video player's room free too
         UIView *gv = nil; for (UIView *x in [tb viewWithTag:BOTTOM_TAG].subviews) if ([x.accessibilityIdentifier isEqualToString:@"video"] && !x.hidden) gv = x;
         if (gv) bottom = MIN(bottom, [gv convertRect:gv.bounds toView:nil].origin.y - 8);
         CGFloat sc = MIN((bottom - top) / H, (W - 28) / W);
         sc = MAX(0.5, MIN(1, sc));
-        CGRect tf = [tv.superview convertRect:tv.frame toView:nil];
-        CGFloat midNow = CGRectGetMidY(tf), want2 = (top + bottom) / 2;
-        // tv.frame already includes the current transform: work from its untransformed center
         CGPoint cWin = [tv.superview convertPoint:tv.center toView:nil];
-        (void)midNow;
-        t = CGAffineTransformScale(CGAffineTransformMakeTranslation(0, want2 - cWin.y), sc, sc);
+        t = CATransform3DScale(CATransform3DMakeTranslation(0, (top + bottom) / 2 - cWin.y, 0), sc, sc, 1);
         radius = 26 / sc;
     }
-    if (CGAffineTransformEqualToTransform(tv.transform, t) && gFramed == want) return;
+    if (CATransform3DEqualToTransform(tv.layer.sublayerTransform, t) && gFramed == want) return;
     BOOL changed = gFramed != want; gFramed = want;
-    void (^apply)(void) = ^{
-        tv.transform = t;
-        for (UIView *tile in tv.subviews) {
-            if (tile.bounds.size.height < 200) continue;
-            tile.layer.cornerRadius = radius; tile.layer.masksToBounds = radius > 0;
-            if (@available(iOS 13.0, *)) tile.layer.cornerCurve = kCACornerCurveContinuous;
-        }
-        if (contentTile && contentTile.superview != tv) { contentTile.layer.cornerRadius = radius; contentTile.layer.masksToBounds = radius > 0; }
-    };
-    if (changed && tv.window) [UIView animateWithDuration:0.42 delay:0 usingSpringWithDamping:0.86 initialSpringVelocity:0 options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState animations:apply completion:nil];
-    else [UIView performWithoutAnimation:apply];
+    CALayer *L = tv.layer;
+    if (changed && tv.window) {
+        // the same spring as before (response 0.42, damping 0.86), from wherever it is on screen now
+        CASpringAnimation *a = [CASpringAnimation animationWithKeyPath:@"sublayerTransform"];
+        CALayer *pl = L.presentationLayer;
+        a.fromValue = [NSValue valueWithCATransform3D:pl ? pl.sublayerTransform : L.sublayerTransform];
+        a.toValue = [NSValue valueWithCATransform3D:t];
+        a.mass = 1; a.stiffness = pow(2 * M_PI / 0.42, 2); a.damping = 2 * 0.86 * sqrt(a.stiffness);
+        a.duration = a.settlingDuration;
+        [L addAnimation:a forKey:@"pg.frame"];
+    } else [L removeAnimationForKey:@"pg.frame"];
+    [CATransaction begin]; [CATransaction setDisableActions:YES];
+    L.sublayerTransform = t;
+    for (UIView *tile in tv.subviews) {
+        if (tile.bounds.size.height < 200) continue;
+        tile.layer.cornerRadius = radius; tile.layer.masksToBounds = radius > 0;
+        if (@available(iOS 13.0, *)) tile.layer.cornerCurve = kCACornerCurveContinuous;
+    }
+    if (contentTile && contentTile.superview != tv) { contentTile.layer.cornerRadius = radius; contentTile.layer.masksToBounds = radius > 0; }
+    [CATransaction commit];
 }
 
 @implementation PGTarget
