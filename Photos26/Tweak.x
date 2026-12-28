@@ -2197,7 +2197,8 @@ static UIView *BlueTwin(UIButton *b, BOOL plain) {
     t.transform = CGAffineTransformIdentity; t.frame = b.frame;
     UIImageView *i2 = [t viewWithTag:1]; UILabel *l2 = (UILabel *)[t viewWithTag:2];
     i2.hidden = !iv;
-    if (iv) { i2.image = iv.image; i2.contentMode = iv.contentMode; i2.frame = iv.frame; i2.tintColor = col; }
+    // 4.0: a pre-coloured image (the OpenGlass capture reads layer contents, not the tint)
+    if (iv) { i2.image = [iv.image imageWithTintColor:col renderingMode:UIImageRenderingModeAlwaysOriginal]; i2.contentMode = iv.contentMode; i2.frame = iv.frame; i2.tintColor = col; }
     l2.hidden = !l;
     if (l) { l2.text = l.text; l2.font = l.font; l2.textAlignment = l.textAlignment; l2.frame = [l convertRect:l.bounds toView:b]; l2.textColor = col; l2.hidden = l.hidden; l2.alpha = l.alpha; }
     return t;
@@ -2368,6 +2369,12 @@ static void LensPulse(void) {
                     }
                 } completion:nil];
             }
+            // 4.0: OpenGlass sees the layers themselves: the real tabs are left out of its view and the coloured
+            // copies are put in (still hidden on screen), so only what's under the lens turns blue
+            if (lens.usesOpenGlass) {
+                for (UIButton *b in items) b.layer.name = @"pg_skip";
+                for (UIView *t in twins) t.layer.name = @"pg_cap";
+            }
             lens.following = YES;
             [lens setLifted:YES animated:YES alongside:nil];
         }
@@ -2377,6 +2384,9 @@ static void LensPulse(void) {
     lens.following = NO; lens.moved = nil; lens.capturing = nil; lens.drawUnder = nil;
     for (UIView *v in c.subviews) if ([v.accessibilityIdentifier hasSuffix:@"_blue"]) v.layer.hidden = YES;
     for (UIButton *b in items) b.layer.hidden = NO;
+    // 4.0: back in OpenGlass's view once the glass has faded
+    NSHashTable *wits3 = [NSHashTable weakObjectsHashTable]; for (UIView *t in items) [wits3 addObject:t];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ for (UIView *t in wits3) t.layer.name = nil; });
     // the holes close as the glass fades; the bar settles back
     NSHashTable *wits2 = [NSHashTable weakObjectsHashTable]; for (UIView *t in items) [wits2 addObject:t];
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.13 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ for (UIView *t in wits2) t.layer.mask = nil; });

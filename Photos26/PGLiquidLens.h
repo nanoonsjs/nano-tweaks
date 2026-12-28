@@ -10,6 +10,7 @@
 @property (nonatomic, copy) void (^moved)(CGRect frame);   // each frame while lifted
 @property (nonatomic, copy) void (^capturing)(BOOL on);   // around each capture: swap in what the lens should show
 @property (nonatomic, copy) void (^drawUnder)(CGContextRef ctx);   // painted under the capture (root coordinates)
+@property (nonatomic, readonly) BOOL usesOpenGlass;   // 4.0: the glass is OpenGlass (captures the real layers itself)
 + (BOOL)available;   // Metal shaders compiled
 - (void)setLifted:(BOOL)lifted animated:(BOOL)animated alongside:(void (^)(void))along;
 @end
