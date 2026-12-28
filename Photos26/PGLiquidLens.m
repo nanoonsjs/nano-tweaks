@@ -45,24 +45,25 @@ typedef struct {
 static PGLGUniforms PGLGLensPreset(void) {
     PGLGUniforms u; memset(&u, 0, sizeof(u));
     u.cornerRoundnessExponent = 2;
-    // 3.9.5: matched side by side with the native lens: clear body (no tint), strong magnification, a wide bevel
-    // that drags what's beyond the edge into the rim, visible colour separation on the rim only
-    u.materialTint = simd_make_float4(1, 1, 1, 0);
-    u.glassThickness = 20;          // bevel width (pt)
-    u.refractiveIndex = 1.0f;       // rim refraction, fraction of the bevel
-    u.dispersionStrength = 0.16f;   // rim colour spread
-    u.fresnelDistanceRange = 1.45f; // capture 1.45x the lens: content beyond the edge to bend in
-    u.fresnelIntensity = 1.45f;     // centre magnification
-    u.fresnelEdgeSharpness = 1.1f;  // rim blur (pt)
-    u.glareDistanceRange = 0.2f;    // centre blur (pt)
-    u.glareAngleConvergence = 1.6f; // specular falloff round the rim
-    u.glareOppositeSideBias = 0.55f;
-    u.glareIntensity = 0.75f;
-    u.glareEdgeSharpness = 0.10f;   // inner shading
+    // 3.9.6: back toward 3.9.4's look (faint clear body, visible cyan / blue rim light) with the stronger optics
+    // kept in moderation. 3.9.5's dark ring came from the near-black fill beyond the bar (bent into the rim) plus a
+    // dark hairline edge; both are gone.
+    u.materialTint = simd_make_float4(1, 1, 1, 0.04f);
+    u.glassThickness = 16;          // bevel width (pt)
+    u.refractiveIndex = 0.8f;       // rim refraction, fraction of the bevel
+    u.dispersionStrength = 0.12f;   // rim colour spread
+    u.fresnelDistanceRange = 1.35f; // capture 1.35x the lens
+    u.fresnelIntensity = 1.25f;     // centre magnification
+    u.fresnelEdgeSharpness = 1.4f;  // rim blur (pt)
+    u.glareDistanceRange = 0.3f;    // centre blur (pt)
+    u.glareAngleConvergence = 1.4f; // how far the rim light spreads round the curve
+    u.glareOppositeSideBias = 0.6f;
+    u.glareIntensity = 1.15f;
+    u.glareEdgeSharpness = 0.12f;   // inner shading (far bevel only)
     u.touchPoint = simd_make_float2(-0.55f, 0.83f);
     return u;
 }
-static const double kLensSizeCoef = 1.45, kLensScaleCoef = 1.0;   // capture 1.3x the lens (the shader bends the rim's share in)
+static const double kLensSizeCoef = 1.35, kLensScaleCoef = 1.0;   // capture 1.3x the lens (the shader bends the rim's share in)
 
 #pragma mark - renderer (shared device + pipeline)
 
