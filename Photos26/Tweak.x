@@ -283,7 +283,6 @@ static void Forward(UIBarButtonItem *it) {
 
 @interface PGGlass : UIView
 @property (nonatomic, strong) UIVisualEffectView *blur;
-@property (nonatomic) BOOL uiui;   // 4.3: drawn as UiUi's regular glass (ktiays, MIT): the tab bar and the search row
 @property (nonatomic, strong) CAGradientLayer *rim;
 @property (nonatomic, strong) CAShapeLayer *rimMask;
 @end
@@ -292,7 +291,6 @@ static void Forward(UIBarButtonItem *it) {
 - (void)registerShade { [self traitCollectionDidChange:nil]; }
 - (void)traitCollectionDidChange:(UITraitCollection *)prev {
     [super traitCollectionDidChange:prev];
-    if (_uiui) { [self applyUiUi]; return; }
     BOOL light = self.traitCollection.userInterfaceStyle != UIUserInterfaceStyleDark;
     self.layer.shadowOpacity = light ? 0.12 : 0.25;
     if (light) _rim.colors = @[(id)[UIColor colorWithWhite:0 alpha:0.16].CGColor, (id)[UIColor colorWithWhite:0 alpha:0.06].CGColor,
@@ -331,55 +329,6 @@ static void Forward(UIBarButtonItem *it) {
     self.layer.shadowOffset = CGSizeMake(0, 3);
     return self;
 }
-// 4.3: UiUi's regular glass recipe (GlassMaterialProvider, small size; ktiays, MIT), as far as iOS 16 allows:
-// the blurred backdrop held down in tone (dark: face black 0.125, white 1.125, saturation 1.3, luminance at
-// most 0.6; light: black 0.4, white 1.03, saturation 1.2), a 1 pt rim lit by the key-fill light (left and right,
-// 75 degrees) and the vibrant highlight (top and bottom, 80 degrees) with its 8 pt diffuse glow, a ring shadow
-// (4 pt, blur 5, offset 8, 6%) and a faint drop shadow. (Its edge refraction needs the backdrop's pixels, which
-// iOS 16 doesn't give a tweak, so that part isn't here.)
-- (void)setUiui:(BOOL)on {
-    if (_uiui == on) return;
-    _uiui = on;
-    if (on) [self applyUiUi];
-}
-static NSArray *PGUiUiRimColors(BOOL dark, CGFloat scale) {
-    CGFloat top = (dark ? 0.55 : 0.75) * scale, side = (dark ? 0.32 : 0.45) * scale, gap = (dark ? 0.05 : 0.1) * scale;
-    NSMutableArray *c = [NSMutableArray array];
-    // conic, from the top clockwise: highlight at top and bottom, key-fill at the sides, dark between
-    for (NSNumber *a in @[@(top), @(gap), @(side), @(gap), @(top), @(gap), @(side), @(gap), @(top)])
-        [c addObject:(id)[UIColor colorWithWhite:1 alpha:a.doubleValue].CGColor];
-    return c;
-}
-- (void)applyUiUi {
-    BOOL dark = self.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark;
-    UIView *tint = _blur.contentView.subviews.firstObject;
-    // the face: dark glass stays at most ~0.6 luminance over bright photos; light glass stays bright
-    tint.backgroundColor = dark ? [UIColor colorWithWhite:0.06 alpha:0.42] : [UIColor colorWithWhite:1 alpha:0.32];
-    _rim.type = kCAGradientLayerConic;
-    _rim.startPoint = CGPointMake(0.5, 0.5); _rim.endPoint = CGPointMake(0.5, 0);
-    _rim.colors = PGUiUiRimColors(dark, 1);
-    _rim.locations = @[@0, @0.125, @0.25, @0.375, @0.5, @0.625, @0.75, @0.875, @1];
-    _rimMask.lineWidth = 1.0;
-    // the diffuse glow inside the rim
-    CAGradientLayer *glow = nil;
-    for (CALayer *l in self.layer.sublayers) if ([l.name isEqualToString:@"pg_uiui_glow"]) glow = (CAGradientLayer *)l;
-    if (!glow) {
-        glow = [CAGradientLayer layer]; glow.name = @"pg_uiui_glow";
-        glow.type = kCAGradientLayerConic; glow.startPoint = CGPointMake(0.5, 0.5); glow.endPoint = CGPointMake(0.5, 0);
-        glow.locations = _rim.locations;
-        CAShapeLayer *gm = [CAShapeLayer layer]; gm.fillColor = UIColor.clearColor.CGColor; gm.strokeColor = UIColor.blackColor.CGColor; gm.lineWidth = 16;
-        glow.mask = gm; glow.masksToBounds = YES;
-        [self.layer insertSublayer:glow below:_rim];
-    }
-    glow.colors = PGUiUiRimColors(dark, 0.16);
-    // ring shadow and drop shadow
-    self.layer.shadowColor = UIColor.blackColor.CGColor;
-    self.layer.shadowOpacity = dark ? 0.10 : 0.06;
-    self.layer.shadowRadius = 5;
-    self.layer.shadowOffset = CGSizeMake(0, 8);
-    _rim.opacity = 1;
-    [self setNeedsLayout];
-}
 - (void)layoutSubviews {
     [super layoutSubviews];
     CGFloat r = self.bounds.size.height / 2;
@@ -391,15 +340,6 @@ static NSArray *PGUiUiRimColors(BOOL dark, CGFloat scale) {
     _rimMask.path = p.CGPath;
     self.layer.shadowPath = [UIBezierPath bezierPathWithRoundedRect:self.bounds cornerRadius:r].CGPath;
     [CATransaction commit];
-    if (_uiui) {
-        for (CALayer *l in self.layer.sublayers) if ([l.name isEqualToString:@"pg_uiui_glow"]) {
-            [CATransaction begin]; [CATransaction setDisableActions:YES];
-            l.frame = self.bounds; l.cornerRadius = r;
-            ((CAShapeLayer *)l.mask).path = [UIBezierPath bezierPathWithRoundedRect:self.bounds cornerRadius:r].CGPath;
-            [CATransaction commit];
-        }
-        return;   // UiUi's look, not handed to LiquidAss
-    }
     // 3.4: with LiquidAss, the same liquid glass as MusicPill
     NGApply(_blur); _rim.opacity = (NGOn() && NGIsGlass(_blur.contentView.subviews.firstObject)) ? 0 : 1;
 }
@@ -2556,7 +2496,6 @@ static void LayoutTab26(UITabBar *tb, BOOL animated) {
     UIViewController *sel = tbc.selectedViewController;
 
     PGGlass *pill = GlassIn(c, @"tab_pill"), *sg = GlassIn(c, @"tab_search"), *segG = GlassIn(c, @"tab_seg");
-    pill.uiui = YES; sg.uiui = YES; segG.uiui = YES;   // 4.3
     UIView *hl = nil, *shl = nil;
     for (UIView *v in c.subviews) { if ([v.accessibilityIdentifier isEqualToString:@"tab_hl"]) hl = v; if ([v.accessibilityIdentifier isEqualToString:@"tab_shl"]) shl = v; }
     if (!hl) { hl = [UIView new]; hl.accessibilityIdentifier = @"tab_hl"; hl.userInteractionEnabled = NO; hl.layer.cornerCurve = kCACornerCurveContinuous; [c insertSubview:hl aboveSubview:pill]; }
@@ -2829,7 +2768,7 @@ static void SearchLayout(NSTimeInterval dur, UIViewAnimationOptions curve) {
     PGGlass *pill = (PGGlass *)SearchPart(@"s_pill", [PGGlass class]);
     PGGlass *x = (PGGlass *)SearchPart(@"s_x", [PGGlass class]);
     // 3.9.1: glass is touch-transparent by default; these are buttons
-    for (PGGlass *gl in @[left, pill, x]) { gl.uiui = YES; LGCompatRegister(gl); gl.userInteractionEnabled = YES; if (!gl.gestureRecognizers.count) {
+    for (PGGlass *gl in @[left, pill, x]) { LGCompatRegister(gl); gl.userInteractionEnabled = YES; if (!gl.gestureRecognizers.count) {
         SEL a = gl == x ? @selector(back:) : gl == left ? @selector(back:) : @selector(pill:);
         [gl addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget:[PGSearchTarget shared] action:a]];
         if (gl == left) { UILongPressGestureRecognizer *lp = [[UILongPressGestureRecognizer alloc] initWithTarget:[PGSearchTarget shared] action:@selector(hold:)]; lp.minimumPressDuration = 0.18; lp.allowableMovement = 2000; [gl addGestureRecognizer:lp]; } } }
