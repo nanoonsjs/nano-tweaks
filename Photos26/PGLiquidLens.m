@@ -49,19 +49,9 @@ static PGLGUniforms PGLGLensPreset(void) {
     // colour there) and a clear, slightly magnified middle
     // 3.8.7: matched to the iOS 26 Music tab bar: a thick rim that wraps the content round the edge with colour
     // fringes, nearly no magnification in the middle
-    // 4.1: the UiUi / IPR lens model (see the shader): fields now mean
-    u.glassThickness = 14;          // page warp: depth of the bend from the rim (pt)
-    u.refractiveIndex = 10;         // page warp: how far it reaches at the rim (pt)
-    u.touchPoint = simd_make_float2(5, 16);   // glass bend: amount, depth (pt)
-    u.fresnelIntensity = 1.15f;     // the tabs under the lens grow by this
-    u.fresnelEdgeSharpness = 0.5f;  // softness (pt)
-    u.fresnelDistanceRange = 10;    // rim colour split: depth (pt)
-    u.dispersionStrength = 2.5f;    // rim colour split: amount (pt)
-    u.glareEdgeSharpness = 0.12f;   // shade from the top edge
-    u.glareIntensity = 0.55f;       // key light (upper left)
-    u.glareOppositeSideBias = 0.3f; // fill light (lower right)
-    u.glareDirectionOffset = -(float)M_PI / 4;
-    u.materialTint = simd_make_float4(0, 0, 0, 0.18f);   // the faint dark line outside
+    // 4.2: the numbers are UiUi's own (control lens recipe), computed in the shader from the lens's size;
+    // materialTint = the bar's tone (rgb) and how dark it is beyond the bar (a), set per frame
+    u.materialTint = simd_make_float4(0.16f, 0.16f, 0.16f, 0.55f);
     return u;
 }
 static const double kLensSizeCoef = 1.0, kLensScaleCoef = 1.0;   // 3.8.2: shows 86% of what is under it = ~1.16x magnified
@@ -149,6 +139,8 @@ static const double kLensSizeCoef = 1.0, kLensScaleCoef = 1.0;   // 3.8.2: shows
 @property (nonatomic, copy) void (^capturing)(BOOL on);
 @property (nonatomic, copy) void (^drawUnder)(CGContextRef ctx);
 @property (nonatomic, copy) NSArray<NSValue *> *itemRects;   // 4.1: the tabs, in the lens's superview
+@property (nonatomic) CGRect barRect;                         // 4.2: the bar, in the lens's superview
+@property (nonatomic, strong) UIColor *barColor;
 @end
 @implementation PGLGView {
     PGLGUniforms _base;
@@ -285,6 +277,16 @@ static const double kLensSizeCoef = 1.0, kLensScaleCoef = 1.0;   // 3.8.2: shows
     // 4.1: the tabs under the lens (centre and half size in lens space, y up) so they can grow about their middles
     UIView *host = self.superview.superview;
     CGFloat bw = self.bounds.size.width, bh = self.bounds.size.height;
+    // 4.2: the bar (rectangles[5]) and its tone, for the page under the lens
+    if (host && !CGRectIsEmpty(self.barRect)) {
+        CGRect r = [self convertRect:self.barRect fromView:host];
+        u.rectangles[5] = simd_make_float4((float)(CGRectGetMidX(r) - bw / 2), (float)(bh / 2 - CGRectGetMidY(r)), (float)(r.size.width / 2), (float)(r.size.height / 2));
+    }
+    if (self.barColor) {
+        CGFloat r = 0, g = 0, b = 0, a = 1;
+        if ([[self.barColor resolvedColorWithTraitCollection:self.traitCollection] getRed:&r green:&g blue:&b alpha:&a])
+            u.materialTint = simd_make_float4((float)r, (float)g, (float)b, u.materialTint.w);
+    }
     for (NSValue *v in self.itemRects) {
         if (u.rectangleCount >= 4 || !host) break;
         CGRect r = [self convertRect:v.CGRectValue fromView:host];
@@ -341,6 +343,8 @@ static const double kLensSizeCoef = 1.0, kLensScaleCoef = 1.0;   // 3.8.2: shows
 }
 - (void)setDrawUnder:(void (^)(CGContextRef))cb { _drawUnder = [cb copy]; _glass.drawUnder = cb; }
 - (void)setItemRects:(NSArray<NSValue *> *)r { _itemRects = [r copy]; _glass.itemRects = r; }
+- (void)setBarRect:(CGRect)r { _barRect = r; _glass.barRect = r; }
+- (void)setBarColor:(UIColor *)c { _barColor = c; _glass.barColor = c; }
 - (void)setCapturing:(void (^)(BOOL))cb { _capturing = [cb copy]; _glass.capturing = cb; }
 - (void)setCaptureRoot:(UIView *)root { _captureRoot = root; _glass.captureRoot = root; _glass.hideWhileCapturing = self; }
 - (UIColor *)restingColor { return _resting.backgroundColor; }

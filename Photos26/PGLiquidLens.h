@@ -11,6 +11,8 @@
 @property (nonatomic, copy) void (^capturing)(BOOL on);   // around each capture: swap in what the lens should show
 @property (nonatomic, copy) void (^drawUnder)(CGContextRef ctx);   // painted under the capture (root coordinates)
 @property (nonatomic, copy) NSArray<NSValue *> *itemRects;   // 4.1: the tabs (in the lens's superview), they grow under the lens
+@property (nonatomic) CGRect barRect;              // 4.2: the bar (in the lens's superview): the page under the lens
+@property (nonatomic, strong) UIColor *barColor;
 + (BOOL)available;   // Metal shaders compiled
 - (void)setLifted:(BOOL)lifted animated:(BOOL)animated alongside:(void (^)(void))along;
 @end

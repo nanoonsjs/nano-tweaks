@@ -2351,23 +2351,16 @@ static void LensPulse(void) {
             };
             // what the rim bends: the bar's tone inside it, darker outside it (the dark edge band of the real lens)
             __weak UIView *wbar = bar;
-            lens.drawUnder = ^(CGContextRef ctx) {
-                UIView *b3 = wbar; if (!b3) return;
-                CGRect rr = b3.frame;
-                CGContextSetFillColorWithColor(ctx, [UIColor colorWithWhite:0 alpha:0.6].CGColor);   // 4.1: beyond the bar
-                CGContextFillRect(ctx, CGRectInset(rr, -200, -200));
-                CGContextSetBlendMode(ctx, kCGBlendModeCopy);
-                // 4.1: the bar's own tone (its live blur can't be captured), so the lens shows the bar bent, not empty
-                CGContextSetFillColorWithColor(ctx, [Dyn([UIColor colorWithWhite:0.93 alpha:1], [UIColor colorWithWhite:0.16 alpha:1]) resolvedColorWithTraitCollection:b3.traitCollection].CGColor);
-                CGContextAddPath(ctx, [UIBezierPath bezierPathWithRoundedRect:rr cornerRadius:rr.size.height / 2].CGPath);
-                CGContextFillPath(ctx);
-                CGContextSetBlendMode(ctx, kCGBlendModeNormal);
-            };
+            // 4.2: the lens draws the bar itself (UiUi's page under the lens); the capture holds only the blue tabs
+            lens.drawUnder = nil;
+            lens.barColor = Dyn([UIColor colorWithWhite:0.93 alpha:1], [UIColor colorWithWhite:0.16 alpha:1]);
+            lens.barRect = bar ? bar.frame : CGRectZero;
             __weak PGLiquidLens *wlens = lens;
             lens.moved = ^(CGRect f) {
                 UIView *cc = wcont; if (!cc) return;
                 NSMutableArray *ir = [NSMutableArray array]; for (UIView *bt in wits) [ir addObject:[NSValue valueWithCGRect:bt.frame]];
                 wlens.itemRects = ir;
+                UIView *b4 = wbar; if (b4) wlens.barRect = b4.frame;
                 for (UIView *bt in wits) HoleMask(bt, [cc convertRect:CGRectInset(f, 3, 3) toView:bt]);
             };
             // the bar swells a little with the lens
