@@ -2655,6 +2655,8 @@ static void LayoutTab26(UITabBar *tb, BOOL animated) {
             UIView *src = seg ? shl : hl;
             lens.frame = src.frame; lens.alpha = src.alpha; lens.restingColor = hlc; hl.alpha = 0; shl.alpha = 0;
         }
+        // 4.5.2: the lens IS the highlight; while it's held or landing the old highlight stayed visible too (two blobs)
+        else if (lens) { hl.alpha = 0; shl.alpha = 0; }
     };
     static int lastSeg = -1;
     BOOL segChanged = animated && lastSeg >= 0 && lastSeg != (int)seg && !lens.lifted;
