@@ -198,9 +198,7 @@ static BOOL LGOnOurs(UIView *v) {
         if (ia / la > 0.45 && la < R.size.width * R.size.height * 3.0) return YES;
         if (ia > R.size.width * R.size.height * 0.6) { sumI += ia; sumR += R.size.width * R.size.height; n++; }
     }
-    // Photos26 4.7.6: one long pill of theirs behind two or more of ours (Select + the filter button in Hidden and
-    // Recently Deleted)
-    if (n >= 2 && sumI / la > 0.45 && la < sumR * 2.5) return YES;
+    (void)sumI; (void)sumR; (void)n;   // 4.7.7: the 4.7.6 long-pill rule also caught Liquid Glass's menus: removed
     return NO;
 }
 static void LGHookNyaLayout(void) {

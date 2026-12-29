@@ -1631,6 +1631,17 @@ static void StyleOverlayButton(UIView *b) {
     if (b.clipsToBounds) b.clipsToBounds = NO;
     if (!g) { g = [PGGlass new]; [b insertSubview:g atIndex:0]; }
     LGCompatRegister(g);   // 4.5.4: Liquid Glass drew its own pill under ours (two pills in albums)
+    // 4.7.7: and its glass inside the button itself (Hidden / Recently Deleted's wide Select button got a long pill
+    // across to the filter button): the button is drawn by us now
+    {
+        NSMutableArray *q = [b.subviews mutableCopy]; int n = 0;
+        while (q.count && n++ < 60) {
+            UIView *v = q.firstObject; [q removeObjectAtIndex:0];
+            if (v == g) continue;
+            if (LGIsTheirs(v)) { if (!v.hidden) LGSetHidden(v, YES); continue; }
+            [q addObjectsFromArray:v.subviews];
+        }
+    }
     if (!t) {
         t = [UILabel new]; t.accessibilityIdentifier = @"ovl_t";
         t.font = [UIFont systemFontOfSize:18 weight:UIFontWeightSemibold];
@@ -2557,7 +2568,7 @@ static __weak UILongPressGestureRecognizer *gHoverLP;
                 }
             };
             // the bar swells a little with the lens
-            if (bar && !gTapLift) {   // 4.7.2: not for a tap (the icons slid off centre and back)
+            if (bar && NO) {   // 4.7.7: off: scaling the bar dropped Liquid Glass's live glass to gray while hovering
                 CGPoint P = CGPointMake(CGRectGetMidX(bar.frame), CGRectGetMidY(bar.frame)); CGFloat sc = 1.06;
                 NSMutableArray *grow = [NSMutableArray arrayWithObject:bar]; [grow addObjectsFromArray:items];
                 [UIView animateWithDuration:0.4 delay:0 usingSpringWithDamping:0.7 initialSpringVelocity:0 options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction animations:^{
