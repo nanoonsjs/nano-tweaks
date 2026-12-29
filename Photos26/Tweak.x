@@ -2262,12 +2262,18 @@ static int gSegPending = -1;
 // 4.5: iOS 26: as the grid starts scrolling up, Library / Collections shrink a little with the finger (before the
 // bar turns into Years / Months / All); they spring back if the scroll stops short
 static CGFloat gPreShrink;
+static CGRect gPillR;   // 4.7.9: the pill's laid-out frame (it shrinks by frame)
+static CGRect TabShrunk(CGRect r, CGFloat p) {
+    CGFloat sc = 1 - 0.05 * MAX(0, MIN(1, p));
+    CGPoint P = CGPointMake(CGRectGetMinX(r) + r.size.width * 0.75, CGRectGetMidY(r));
+    return CGRectMake(P.x + (r.origin.x - P.x) * sc, P.y + (r.origin.y - P.y) * sc, r.size.width * sc, r.size.height * sc);
+}
 static CFTimeInterval gPreShrinkAt;
 static NSArray<UIView *> *TabShrinkViews(UIView *c) {
     NSMutableArray *a = [NSMutableArray array];
     for (UIView *v in c.subviews) {
         NSString *i = v.accessibilityIdentifier;
-        if ([i isEqualToString:@"tab_pill"] || [i isEqualToString:@"tab_lib"] || [i isEqualToString:@"tab_col"] || [i isEqualToString:@"tab_hl"] || [i hasSuffix:@"_blue"]) [a addObject:v];
+        if ([i isEqualToString:@"tab_lib"] || [i isEqualToString:@"tab_col"] || [i isEqualToString:@"tab_hl"] || [i hasSuffix:@"_blue"]) [a addObject:v];
         else if ([v isKindOfClass:NSClassFromString(@"PGLiquidLens")] && !((PGLiquidLens *)v).lifted) [a addObject:v];
     }
     return a;
@@ -2281,9 +2287,13 @@ static void TabPreShrink(CGFloat p, BOOL animated) {
     gPreShrink = p;
     // 4.5.1: measured from iOS 26's recording: icons and labels go ~5% smaller (83 -> 79 px at 3x) and drift right,
     // i.e. about a point three quarters along the pill
-    CGPoint P = CGPointMake(CGRectGetMinX(pill.frame) + pill.bounds.size.width * 0.75, CGRectGetMidY(pill.frame));
+    if (CGRectIsEmpty(gPillR)) return;
+    CGRect base = gPillR;
+    CGPoint P = CGPointMake(CGRectGetMinX(base) + base.size.width * 0.75, CGRectGetMidY(base));
     CGFloat sc = 1 - 0.05 * p;
+    CGRect pf = TabShrunk(base, p);
     void (^a)(void) = ^{
+        pill.transform = CGAffineTransformIdentity; pill.frame = pf; [pill layoutIfNeeded];   // 4.7.9: by frame (no gray glass)
         for (UIView *v in TabShrinkViews(c)) {
             CGPoint q = v.center;
             v.transform = p == 0 ? CGAffineTransformIdentity : CGAffineTransformMake(sc, 0, 0, sc, (q.x - P.x) * (sc - 1), (q.y - P.y) * (sc - 1));
@@ -2780,7 +2790,9 @@ static void LayoutTab26(UITabBar *tb, BOOL animated) {
     CGRect segR = CGRectMake(side + row + 10, y, W - side * 2 - row * 2 - 20, row);
     CGFloat half = pillW / 2;
     void (^apply)(void) = ^{
-        SetFrame(pill, pillR);
+        for (UIView *gv in @[pill, sg, segG]) if (!CGAffineTransformIsIdentity(gv.transform)) gv.transform = CGAffineTransformIdentity;   // 4.7.9
+        gPillR = pillR;
+        SetFrame(pill, gPreShrink > 0 && !seg ? TabShrunk(pillR, gPreShrink) : pillR);
         SetFrame(sg, searchR); bSearch.frame = searchR; [bSearch viewWithTag:1].frame = bSearch.bounds;
         if (seg) {
             PlaceItem(bLib, pillR, NO);
@@ -2828,7 +2840,8 @@ static void LayoutTab26(UITabBar *tb, BOOL animated) {
         NSMutableArray<UIView *> *row2 = [NSMutableArray arrayWithObjects:segG, shl, nil];
         [row2 addObjectsFromArray:segBs];
         if (lens) [row2 addObject:lens];
-        CGAffineTransform low = CGAffineTransformConcat(CGAffineTransformMakeScale(0.86, 0.86), CGAffineTransformMakeTranslation(0, 26));
+        // 4.7.9: by frame, not transform: a transformed glass view turned Liquid Glass's live glass flat gray
+        CGRect (^low)(CGRect) = ^CGRect(CGRect r) { CGRect q = CGRectInset(r, r.size.width * 0.07, r.size.height * 0.07); q.origin.y += 26; return q; };
         NSMutableArray *oldF = [NSMutableArray array], *oldA = [NSMutableArray array];
         for (UIView *v in row2) { [oldF addObject:[NSValue valueWithCGRect:v.frame]]; [oldA addObject:@(v.alpha)]; }
         gPreShrink = 0;
@@ -2857,17 +2870,17 @@ static void LayoutTab26(UITabBar *tb, BOOL animated) {
         deep = nil;
         if (seg) {
             [UIView performWithoutAnimation:^{
-                for (UIView *v in row2) { v.transform = low; v.alpha = 0; }
+                for (NSUInteger i = 0; i < row2.count; i++) { UIView *v = row2[i]; v.transform = CGAffineTransformIdentity; v.frame = low([newF[i] CGRectValue]); v.alpha = 0; [v layoutIfNeeded]; }
             }];
             [UIView animateWithDuration:0.55 delay:0.1 usingSpringWithDamping:0.72 initialSpringVelocity:0 options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState animations:^{
-                for (NSUInteger i = 0; i < row2.count; i++) { row2[i].transform = CGAffineTransformIdentity; row2[i].alpha = [newA[i] doubleValue]; }
+                for (NSUInteger i = 0; i < row2.count; i++) { row2[i].frame = [newF[i] CGRectValue]; row2[i].alpha = [newA[i] doubleValue]; [row2[i] layoutIfNeeded]; }
             } completion:nil];
         } else {
             [UIView performWithoutAnimation:^{
                 for (NSUInteger i = 0; i < row2.count; i++) { UIView *v = row2[i]; v.transform = CGAffineTransformIdentity; v.frame = [oldF[i] CGRectValue]; v.alpha = [oldA[i] doubleValue]; }
             }];
             [UIView animateWithDuration:0.2 delay:0 options:UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionCurveEaseIn animations:^{
-                for (UIView *v in row2) { v.transform = low; v.alpha = 0; }
+                for (NSUInteger i = 0; i < row2.count; i++) { row2[i].frame = low([oldF[i] CGRectValue]); row2[i].alpha = 0; [row2[i] layoutIfNeeded]; }
             } completion:^(BOOL f) {
                 [UIView performWithoutAnimation:^{
                     for (NSUInteger i = 0; i < row2.count; i++) { UIView *v = row2[i]; v.transform = CGAffineTransformIdentity; v.frame = [newF[i] CGRectValue]; v.alpha = 0; }
