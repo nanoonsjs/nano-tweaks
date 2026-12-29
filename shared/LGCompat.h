@@ -189,13 +189,18 @@ static BOOL LGOnOurs(UIView *v) {
     CGRect L = [v convertRect:v.bounds toView:nil];
     CGFloat la = L.size.width * L.size.height;
     if (la <= 0) return NO;
+    CGFloat sumI = 0, sumR = 0; int n = 0;
     for (UIView *g in [gLGOurs allObjects]) {
         if (g.window != v.window || g.hidden) continue;
         CGRect R = [g convertRect:g.bounds toView:nil];
         CGRect I = CGRectIntersection(L, R);
         CGFloat ia = CGRectIsNull(I) ? 0 : I.size.width * I.size.height;
         if (ia / la > 0.45 && la < R.size.width * R.size.height * 3.0) return YES;
+        if (ia > R.size.width * R.size.height * 0.6) { sumI += ia; sumR += R.size.width * R.size.height; n++; }
     }
+    // Photos26 4.7.6: one long pill of theirs behind two or more of ours (Select + the filter button in Hidden and
+    // Recently Deleted)
+    if (n >= 2 && sumI / la > 0.45 && la < sumR * 2.5) return YES;
     return NO;
 }
 static void LGHookNyaLayout(void) {
