@@ -1621,8 +1621,13 @@ static void StyleOverlayButton(UIView *b) {
         [stack addObjectsFromArray:v.subviews];
     }
     BOOL on = gEnabled && gTopBar && (label || dots);
+    // 4.7.8: in Hidden / Recently Deleted these buttons sit in a real navigation bar, which the Liquid Glass tweak
+    // already draws as one glass group: ours on top doubled it, so there they stay Apple's (and theirs)
+    for (UIView *p = b.superview; p && on; p = p.superview) if ([p isKindOfClass:[UINavigationBar class]]) on = NO;
     if (!on) {
         for (UIView *s in apple) Unmask(s);
+        { NSMutableArray *q = [b.subviews mutableCopy]; int n = 0;   // 4.7.8: Liquid Glass's glass in it back
+          while (q.count && n++ < 60) { UIView *v = q.firstObject; [q removeObjectAtIndex:0]; if (LGIsTheirs(v)) { if ([gLGHidden containsObject:v]) LGSetHidden(v, NO); continue; } [q addObjectsFromArray:v.subviews]; } }
         g.hidden = x.hidden = d.hidden = t.hidden = YES;
         return;
     }

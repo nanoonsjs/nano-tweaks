@@ -192,6 +192,11 @@ static BOOL LGOnOurs(UIView *v) {
     CGFloat sumI = 0, sumR = 0; int n = 0;
     for (UIView *g in [gLGOurs allObjects]) {
         if (g.window != v.window || g.hidden) continue;
+        // Photos26 4.7.8: only glass near ours in the view tree (a menu growing out of a button sat on our pill for
+        // a moment and lost its glass for good)
+        UIView *near = g.superview.superview ?: g.superview; BOOL kin = NO;
+        for (UIView *p = v.superview; p && !kin; p = p.superview) if (p == near) kin = YES;
+        if (!kin) continue;
         CGRect R = [g convertRect:g.bounds toView:nil];
         CGRect I = CGRectIntersection(L, R);
         CGFloat ia = CGRectIsNull(I) ? 0 : I.size.width * I.size.height;
@@ -210,7 +215,10 @@ static void LGHookNyaLayout(void) {
     IMP orig = method_getImplementation(m);
     IMP imp = imp_implementationWithBlock(^(UIView *v) {
         ((void (*)(id, SEL))orig)(v, sel);
-        if (!gLGCompatOn && v.alpha != 0 && LGIsTheirs(v) && !LGHoldsContent(v) && LGOnOurs(v)) { LGSetHidden(v, YES); return; }
+        if (!gLGCompatOn && v.alpha != 0 && LGIsTheirs(v) && !LGHoldsContent(v)) {
+            if (LGOnOurs(v)) { LGSetHidden(v, YES); return; }
+            if ([gLGHidden containsObject:v]) LGSetHidden(v, NO);   // 4.7.8: no longer on ours: give it back
+        }
         if (gLGNyaHideBars && LGIsTheirs(v) && v.alpha != 0 && v.bounds.size.height < 70 && LGInTopBar(v) && !LGKeptAt([v convertRect:v.bounds toView:nil])) {
             v.alpha = 0;
             if (!gLGEmpty) gLGEmpty = [NSHashTable weakObjectsHashTable];
