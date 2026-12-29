@@ -2392,14 +2392,31 @@ static void LensPulse(void) {
     if (vc != gVCLib && gTabSeg) gTabSeg = NO;
     LayoutTab26(tb, YES);
 }
-- (void)lib:(UIButton *)b { [self go:gVCLib]; }
-- (void)col:(UIButton *)b { [self go:gVCCol]; }
+// 4.7: tapping another tab (or Years / Months / All) lifts the lens too: it rises where it is, glides over to the
+// tab you tapped and settles there (like Liquid Glass's tab bar), the same lens as holding and sliding
+- (BOOL)tapLens:(UIButton *)b {
+    UIView *c = b.superview; PGLiquidLens *lens = nil;
+    for (UIView *v in c.subviews) if ([v isKindOfClass:[PGLiquidLens class]]) lens = (PGLiquidLens *)v;
+    if (!lens || lens.lifted || lens.alpha < 0.05 || ![PGLiquidLens available] || gLensBusy) return NO;
+    if (CGRectContainsPoint(lens.frame, b.center)) return NO;   // the tab you're on: its pulse instead
+    CGPoint from = lens.center, to = b.center;
+    [self hoverIn:c at:from state:UIGestureRecognizerStateBegan];
+    if (!lens.lifted) return NO;
+    __weak UIView *wc = c;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.05 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        UIView *cc = wc; if (cc) [self hoverIn:cc at:to state:UIGestureRecognizerStateEnded];
+    });
+    return YES;
+}
+- (void)lib:(UIButton *)b { if (gVCLib != TabCtl(gTabBar).selectedViewController && [self tapLens:b]) return; [self go:gVCLib]; }
+- (void)col:(UIButton *)b { if (gVCCol != TabCtl(gTabBar).selectedViewController && [self tapLens:b]) return; [self go:gVCCol]; }
 - (void)search:(UIButton *)b { [self go:gVCSearch]; }
 - (void)seg:(UIButton *)b {
     UISegmentedControl *sc = (UISegmentedControl *)gSegBar;
     if (![sc isKindOfClass:[UISegmentedControl class]]) return;
     NSInteger i = SegIndex(sc, b.accessibilityIdentifier);
     if (i < 0) return;
+    if (sc.selectedSegmentIndex != i && !gLensBusy && [self tapLens:b]) return;   // 4.7: the lens carries it over
     if (sc.selectedSegmentIndex != i) { sc.selectedSegmentIndex = i; [sc sendActionsForControlEvents:UIControlEventValueChanged]; }
     UITabBar *tb = gTabBar; if (tb) LayoutTab26(tb, YES);
 }
