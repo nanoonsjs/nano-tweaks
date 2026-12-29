@@ -1610,7 +1610,13 @@ static void StyleOverlayButton(UIView *b) {
     NSMutableArray *stack = [apple mutableCopy];
     while (stack.count) {
         UIView *v = stack.lastObject; [stack removeLastObject];
-        if ([v isKindOfClass:[UILabel class]] && ((UILabel *)v).text.length) label = (UILabel *)v;
+        if ([v isKindOfClass:[UILabel class]] && ((UILabel *)v).text.length) {
+            // 4.6.4: only a label Apple actually shows (Recently Deleted / Hidden keep a second, invisible button
+            // there; it got a pill too, so Select looked doubled)
+            BOOL vis = YES;
+            for (UIView *p = v; p && p != b; p = p.superview) if (p.hidden || p.alpha < 0.05) { vis = NO; break; }
+            if (vis) label = (UILabel *)v;
+        }
         else if ([v isKindOfClass:[UIImageView class]] && [((UIImageView *)v).image.description containsString:@"ellipsis"]) dots = YES;
         [stack addObjectsFromArray:v.subviews];
     }
