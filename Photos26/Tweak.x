@@ -2322,7 +2322,7 @@ static UIView *BlueTwin(UIButton *b, BOOL plain) {
     UIView *c = b.superview; NSString *ident = [b.accessibilityIdentifier stringByAppendingString:@"_blue"];
     UIView *t = nil;
     for (UIView *v in c.subviews) if ([v.accessibilityIdentifier isEqualToString:ident]) { t = v; break; }
-    if (t) t.transform = CGAffineTransformIdentity;   // 4.5: it may still be grown from the last lift
+    if (t) { t.transform = CGAffineTransformIdentity; t.alpha = 1; }   // 4.5: it may still be grown from the last lift; 4.7.3: faded
     UIImageView *iv = [b viewWithTag:1]; UILabel *l = (UILabel *)[b viewWithTag:2];
     if (!iv && !l) l = b.titleLabel;
     UIColor *col = plain ? GIcon() : [UIColor systemBlueColor];
@@ -2397,6 +2397,8 @@ static void LensPulse(void) {
 // to the tab under your finger; letting go settles it there. Works for the tab you're on too (it lifts and
 // settles in place), and again while the lens is still landing from the last tap.
 static BOOL gTapLift;
+static __weak UIButton *gTapButton;
+static __weak UILongPressGestureRecognizer *gHoverLP;
 - (PGLiquidLens *)lensIn:(UIView *)c { for (UIView *v in c.subviews) if ([v isKindOfClass:[PGLiquidLens class]]) return (PGLiquidLens *)v; return nil; }
 - (void)touched:(UIButton *)b {
     NSString *i = b.accessibilityIdentifier;
@@ -2407,7 +2409,8 @@ static BOOL gTapLift;
     BOOL isTab = [i hasPrefix:@"tab_"];
     if (isTab == gTabSeg) return;
     CGPoint from = lens.center;
-    gTapLift = YES;
+    gTapLift = YES; gTapButton = b;
+    lens.gentle = YES;   // 4.7.3: a tap glides on the softer spring (it felt fast more than smooth)
     [self hoverIn:c at:from state:UIGestureRecognizerStateBegan];
     if (!lens.lifted || !lens.following) { gTapLift = NO; return; }
     [self hoverIn:c at:b.center state:UIGestureRecognizerStateChanged];
@@ -2434,7 +2437,10 @@ static BOOL gTapLift;
 // 3.6.1: hold and slide across Library / Collections: the highlight follows the finger (like Liquid Glass's tab
 // bar) and lets go on the tab under it
 - (void)hover:(UILongPressGestureRecognizer *)g {
-    if (g.state == UIGestureRecognizerStateBegan) gTapLift = NO;   // a hold takes over from the press
+    if (g.state == UIGestureRecognizerStateBegan) {
+        gTapLift = NO; gHoverLP = g;   // a hold takes over from the press
+        for (UIView *v in g.view.subviews) if ([v isKindOfClass:[PGLiquidLens class]]) ((PGLiquidLens *)v).gentle = NO;
+    }
     [self hoverIn:g.view at:[g locationInView:g.view] state:g.state];
 }
 - (void)hoverIn:(UIView *)c at:(CGPoint)p state:(UIGestureRecognizerState)st {
@@ -2562,6 +2568,21 @@ static BOOL gTapLift;
             }
             lens.following = YES;
             [lens setLifted:YES animated:YES alongside:nil];
+            // 4.7.3: if the touch goes away without an end (swiping up off the bar into the system's gesture), the
+            // lens let go anyway instead of hovering forever
+            __weak PGLiquidLens *wl3 = lens; __weak UIView *wc3 = c; __weak PGTabTarget *ws = self;
+            __block void (^check)(void) = nil;
+            void (^checkRef)(void) = ^{
+                PGLiquidLens *l = wl3; UIView *cc = wc3;
+                if (!l || !cc || !l.following) { check = nil; return; }
+                UILongPressGestureRecognizer *lp = gHoverLP;
+                BOOL held = (lp && lp.view == cc && (lp.state == UIGestureRecognizerStateBegan || lp.state == UIGestureRecognizerStateChanged)) || (gTapLift && gTapButton.isTracking);
+                if (!held) { gTapLift = NO; [ws hoverIn:cc at:l.center state:UIGestureRecognizerStateEnded]; check = nil; return; }
+                void (^again)(void) = check;
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)), dispatch_get_main_queue(), again);
+            };
+            check = checkRef;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)), dispatch_get_main_queue(), checkRef);
         }
         return;
     }
@@ -2578,6 +2599,9 @@ static BOOL gTapLift;
         UIView *cc = wc2; PGLiquidLens *l = wl2; if (!cc) return;
         l.moved = nil;
         for (UIView *t in wits2) { t.layer.hidden = NO; t.layer.mask = nil; }
+        // 4.7.3: the lens stops showing its (bigger) blue copy as it lowers: the real tab is back on top now, and
+        // both together drew the icon and its name twice
+        for (UIView *v in cc.subviews) if ([v.accessibilityIdentifier hasSuffix:@"_blue"]) v.alpha = 0;
         if (l) { [cc sendSubviewToBack:l]; for (UIView *v in cc.subviews) if ([v isKindOfClass:[PGGlass class]]) [cc sendSubviewToBack:v]; }
         [UIView animateWithDuration:0.45 delay:0 usingSpringWithDamping:0.75 initialSpringVelocity:0 options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction animations:^{
             for (UIView *v in cc.subviews) if (!CGAffineTransformIsIdentity(v.transform) && ![v isKindOfClass:[PGLiquidLens class]]) v.transform = CGAffineTransformIdentity;

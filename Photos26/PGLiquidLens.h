@@ -7,6 +7,7 @@
 @property (nonatomic, weak) UIView *captureRoot;   // what the glass shows through (rendered each frame while lifted)
 @property (nonatomic) CGRect targetFrame;   // while following, the lens glides here every frame
 @property (nonatomic) BOOL following;
+@property (nonatomic) BOOL gentle;   // 4.7.3: a tap's glide: the softer selection spring
 @property (nonatomic, copy) void (^moved)(CGRect frame);   // each frame while lifted
 @property (nonatomic, copy) void (^capturing)(BOOL on);   // around each capture: swap in what the lens should show
 @property (nonatomic, copy) void (^drawUnder)(CGContextRef ctx);   // painted under the capture (root coordinates)

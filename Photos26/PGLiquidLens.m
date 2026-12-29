@@ -550,7 +550,7 @@ static PGFlexSpec PGFlexSpecFor(CGSize size) {
         _x.target = CGRectGetMidX(self.targetFrame); _x.running = YES;
         _y.target = CGRectGetMidY(self.targetFrame); _y.running = YES;
     }
-    PGSpring ps = PGSpringMake(self.following && _dragged ? 0.2 : 0.4, 0.85);
+    PGSpring ps = PGSpringMake(self.gentle ? 0.5 : (self.following && _dragged ? 0.2 : 0.4), self.gentle ? 0.9 : 0.85);
     _x.s = ps; _y.s = ps;
     BOOL moving = PGSSAdvance(&_x, dt, 0.001, 0.001);
     moving = PGSSAdvance(&_y, dt, 0.001, 0.001) || moving;
@@ -635,7 +635,7 @@ static PGFlexSpec PGFlexSpecFor(CGSize size) {
     void (^lw)(void) = _lowering; _lowering = nil; if (lw) lw();
     _glass.alpha = 0; [_glass setRunning:NO]; [_glass removeFromSuperview];
     _resting.alpha = 1;
-    _liftSize = CGSizeZero; _targetFrame = CGRectZero;
+    _liftSize = CGSizeZero; _targetFrame = CGRectZero; self.gentle = NO;
     void (^l)(void) = _landed; _landed = nil; if (l) l();
 }
 - (void)dealloc { [_link invalidate]; }
