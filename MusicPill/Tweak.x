@@ -3172,8 +3172,12 @@ static char gQueueShiftKey;
 static __weak UIView *gPlayerMoreQ;
 static const void *kNarrowSeg = &kNarrowSeg;
 #define SEG_W 236.0
+// 1.21.5: with Liquid Glass (nya.lol), Search's Apple Music / Library switch is left as it is: Liquid Glass draws
+// it itself, and resizing it under Liquid Glass (narrower, 7 pt lower, segments laid out again) made Liquid Glass
+// wait forever inside its own layout: Music froze as soon as Search opened.
 %hook UISegmentedControl
 - (void)setFrame:(CGRect)f {
+    if (LGPresentNya()) { %orig; return; }
     BOOL narrowed = NO;
     if (objc_getAssociatedObject(self, kNarrowSeg) && f.size.width > SEG_W) {
         f = CGRectMake(round(CGRectGetMidX(f) - SEG_W / 2), f.origin.y, SEG_W, f.size.height);
@@ -3194,6 +3198,7 @@ static const void *kNarrowSeg = &kNarrowSeg;
 }
 - (void)layoutSubviews {
     %orig;
+    if (LGPresentNya()) return;
     if (!objc_getAssociatedObject(self, kNarrowSeg) || self.numberOfSegments < 2) return;
     // Each title's segment exactly in its half.
     NSMutableArray *segs = [NSMutableArray array];
@@ -3209,7 +3214,7 @@ static const void *kNarrowSeg = &kNarrowSeg;
     }
 }
 - (void)setBounds:(CGRect)b {
-    if (objc_getAssociatedObject(self, kNarrowSeg) && b.size.width > SEG_W) b.size.width = SEG_W;
+    if (!LGPresentNya() && objc_getAssociatedObject(self, kNarrowSeg) && b.size.width > SEG_W) b.size.width = SEG_W;
     %orig(b);
 }
 %end
@@ -4306,6 +4311,7 @@ static void Wobble(UIView *v, CGFloat sx, CGFloat sy, CFTimeInterval delay);
 }
 @end
 static void StyleSegment(UISegmentedControl *seg) {
+    if (LGPresentNya()) return;   // 1.21.5: Liquid Glass styles it (restyling it under Liquid Glass froze Search)
     CGFloat h = seg.bounds.size.height;
     if (h < 10) return;
     if (!objc_getAssociatedObject(seg, @selector(StyleSegment:))) {
