@@ -2366,7 +2366,9 @@ static void SetCollapsed(BOOL collapse, BOOL animated) {
 
     } else {
         CGRect miniHome = miniRect;
-        [UIView animateWithDuration:0.16 delay:0.18 options:o animations:^{ tb.alpha = 1; } completion:nil];
+        // 1.21.4: a real cross-fade: Music's bar comes in exactly while our stretched glass goes out (the glass was
+        // switched off in one frame, so the bar blinked from ours to Music's)
+        [UIView animateWithDuration:0.2 delay:0.2 options:o | UIViewAnimationOptionCurveEaseInOut animations:^{ tb.alpha = 1; } completion:nil];
         [ti.layer removeAllAnimations]; [si.layer removeAllAnimations];
         [UIView animateWithDuration:0.08 delay:0 options:o animations:^{ ti.alpha = 0; si.alpha = 0; } completion:nil];
         for (UIView *v in @[tab, search]) [v.layer removeAllAnimations];
@@ -2374,7 +2376,9 @@ static void SetCollapsed(BOOL collapse, BOOL animated) {
             LayoutCircle(tab, wide);
         } completion:nil];
         wobble(tab, 1.06, 0.9, 0.0);
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.36 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ if (!gCollapsed) tab.hidden = YES; });
+        [UIView animateWithDuration:0.2 delay:0.22 options:o | UIViewAnimationOptionCurveEaseInOut animations:^{ tab.alpha = 0; } completion:^(BOOL f) {
+            if (!gCollapsed) { tab.hidden = YES; tab.alpha = 1; }
+        }];
         [UIView animateWithDuration:0.32 delay:0 usingSpringWithDamping:0.95 initialSpringVelocity:0.2 options:o animations:^{
             LayoutCircle(search, rightStart);
             search.transform = CGAffineTransformMakeScale(0.25, 0.25);
