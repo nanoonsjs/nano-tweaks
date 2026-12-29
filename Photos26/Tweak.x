@@ -3459,6 +3459,31 @@ static void InitMain(void) { static BOOL done; if (done) return; done = YES; %in
 
 #include "../shared/NanoSettings.h"
 
+// 4.8.1: LiquidAss has its own tab bar lens, which reads the tab bar's buttons every frame. Photos26 draws its own
+// tab bar, and LiquidAss's lens sent a message to our view that it doesn't answer: Photos crashed at launch. Photos is
+// added to LiquidAss's own "TabBar.Exclusions" list (in Photos only, while our tab bar is on), so its lens stays out.
+#include <dlfcn.h>
+#include <mach-o/dyld.h>
+static id (*oLGPref)(NSString *key);
+static id hLGPref(NSString *key) {
+    id v = oLGPref ? oLGPref(key) : nil;
+    if (gTab26 && gEnabled && [key isKindOfClass:[NSString class]] && [key isEqualToString:@"TabBar.Exclusions"]) {
+        NSString *list = [v isKindOfClass:[NSString class]] ? v : @"TikTok\ncom.zhiliaoapp.musically";   // their default
+        if ([list rangeOfString:@"com.apple.mobileslideshow"].location == NSNotFound)
+            list = [list stringByAppendingString:@"\ncom.apple.mobileslideshow\nMobileSlideShow\nPhotos"];
+        return list;
+    }
+    return v;
+}
+static void HookLiquidAssTabBar(void) {
+    static BOOL done; if (done) return;
+    void *sym = dlsym(RTLD_DEFAULT, "LGGlassPreferenceValue");
+    if (!sym) return;
+    done = YES;
+    MSHookFunction(sym, (void *)hLGPref, (void **)&oLGPref);
+}
+static void LAImageAdded(const struct mach_header *mh, intptr_t slide) { (void)mh; (void)slide; HookLiquidAssTabBar(); }
+
 %ctor {
     NSString *bid = [[NSBundle mainBundle] bundleIdentifier];
     if ([bid isEqualToString:@"com.apple.Preferences"]) { StartNanoSettings(); return; }
@@ -3499,6 +3524,8 @@ static void InitMain(void) { static BOOL done; if (done) return; done = YES; %in
     }
     if (![bid isEqualToString:@"com.apple.mobileslideshow"]) return;
     LoadPrefs();
+    HookLiquidAssTabBar();
+    _dyld_register_func_for_add_image(LAImageAdded);   // LiquidAss may load after us
     CFNotificationCenterAddObserver(CFNotificationCenterGetDarwinNotifyCenter(), NULL, PrefsChanged, NOTIFY, NULL, CFNotificationSuspensionBehaviorCoalesce);
     InitMain();
     // The grid's top buttons live outside the bars: check them a few times a second.
