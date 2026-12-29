@@ -135,6 +135,9 @@ static void NGRemove(UIView *g) {
 static BOOL NGTheirs(UIView *g) {
 #ifdef NANO_LGCOMPAT
     if (!LGPresent() || !g.window) return NO;
+    // Photos26 4.8: with compatibility off ours always wins (their glass under ours is hidden). Counting the ones
+    // we'd hidden as "theirs on ours" took our glass off too: flat gray pills, plain Select / filter buttons
+    if (!gLGCompatOn) return NO;
     NSNumber *c = objc_getAssociatedObject(g, &gNGLoaded); NSNumber *t = objc_getAssociatedObject(g, &gNGOff);
     CFTimeInterval now = CACurrentMediaTime();
     if (c && now - c.doubleValue < 1.0) return t.boolValue;
