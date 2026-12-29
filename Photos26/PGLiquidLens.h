@@ -9,7 +9,8 @@
 @property (nonatomic) BOOL following;
 @property (nonatomic) BOOL gentle;   // 4.7.3: a tap's glide: the softer selection spring
 @property (nonatomic, copy) void (^moved)(CGRect frame);   // each frame while lifted
-@property (nonatomic, copy) void (^capturing)(BOOL on);   // around each capture: swap in what the lens should show
+@property (nonatomic, copy) void (^capturing)(BOOL on);
+@property (nonatomic, copy) NSArray<UIView *> *captureOnly;   // 4.7.5: draw only these (children of captureRoot) instead   // around each capture: swap in what the lens should show
 @property (nonatomic, copy) void (^drawUnder)(CGContextRef ctx);   // painted under the capture (root coordinates)
 @property (nonatomic, copy) NSArray<NSValue *> *itemRects;   // 4.1: the tabs (in the lens's superview), they grow under the lens
 @property (nonatomic) CGRect barRect;              // 4.2: the bar (in the lens's superview): the page under the lens

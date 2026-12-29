@@ -2515,6 +2515,7 @@ static __weak UILongPressGestureRecognizer *gHoverLP;
             NSMutableArray *twins = [NSMutableArray array];
             for (UIButton *b in items) { TintAny(b, NO); [twins addObject:BlueTwin(b, segMode)]; }
             NSHashTable *wtw = [NSHashTable weakObjectsHashTable]; for (UIView *t in twins) [wtw addObject:t];
+            lens.captureOnly = twins;   // 4.7.5: drawn on their own (the bar's live glass stays untouched)
             NSHashTable *wits = [NSHashTable weakObjectsHashTable]; for (UIView *t in items) [wits addObject:t];
             // 3.8.5: the lens refracts only the twins (everything else hidden for its capture) and is see-through;
             // the real items get a hole where the lens is, so nothing shows twice
@@ -2609,7 +2610,7 @@ static __weak UILongPressGestureRecognizer *gHoverLP;
     };
     lens.landed = ^{
         UIView *cc = wc2; PGLiquidLens *l = wl2; if (!cc || !l) return;
-        l.moved = nil; l.capturing = nil; l.drawUnder = nil;
+        l.moved = nil; l.capturing = nil; l.drawUnder = nil; l.captureOnly = nil;
         for (UIView *v in cc.subviews) if ([v.accessibilityIdentifier hasSuffix:@"_blue"]) { v.layer.hidden = YES; v.transform = CGAffineTransformIdentity; }
         for (UIView *t in wits2) { t.layer.hidden = NO; t.layer.mask = nil; }
         [cc sendSubviewToBack:l]; for (UIView *v in cc.subviews) if ([v isKindOfClass:[PGGlass class]]) [cc sendSubviewToBack:v];

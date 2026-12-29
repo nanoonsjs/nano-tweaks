@@ -137,6 +137,7 @@ static const double kLensSizeCoef = 1.0, kLensScaleCoef = 1.0;   // 3.8.2: shows
 @property (nonatomic, weak) UIView *captureRoot;   // when set: render this view's layers (reliable on iOS 16)
 @property (nonatomic, weak) UIView *hideWhileCapturing;
 @property (nonatomic, copy) void (^capturing)(BOOL on);
+@property (nonatomic, copy) NSArray<UIView *> *captureOnly;   // 4.7.5: draw just these (children of the root)
 @property (nonatomic, copy) void (^drawUnder)(CGContextRef ctx);
 @property (nonatomic, copy) NSArray<NSValue *> *itemRects;   // 4.1: the tabs, in the lens's superview
 @property (nonatomic) CGRect barRect;                         // 4.2: the bar, in the lens's superview
@@ -224,6 +225,29 @@ static const double kLensSizeCoef = 1.0, kLensScaleCoef = 1.0;   // 3.8.2: shows
         CGContextScaleCTM(ctx, w / MAX(1, cs.width), h / MAX(1, cs.height));
         CGContextTranslateCTM(ctx, -cap.origin.x, -cap.origin.y);
         if (self.drawUnder) self.drawUnder(ctx);
+        // 4.7.5: only the lens's own copies are drawn, one by one: hiding everything else around each capture
+        // (60 times a second) made Liquid Glass's live glass on the bar drop to flat gray while the lens was up
+        NSArray<UIView *> *only = self.captureOnly;
+        if (only.count) {
+            for (UIView *v in only) {
+                if (v.superview != root) continue;
+                CALayer *l = v.layer; if (l.opacity < 0.01) continue;
+                BOOL wh = l.hidden; l.hidden = NO;
+                CGContextSaveGState(ctx);
+                CGContextSetAlpha(ctx, l.opacity);
+                CGContextTranslateCTM(ctx, l.position.x, l.position.y);
+                CGContextConcatCTM(ctx, CATransform3DGetAffineTransform(l.transform));
+                CGContextTranslateCTM(ctx, -l.bounds.size.width * l.anchorPoint.x - l.bounds.origin.x, -l.bounds.size.height * l.anchorPoint.y - l.bounds.origin.y);
+                @try { [l renderInContext:ctx]; } @catch (__unused id e) {}
+                CGContextRestoreGState(ctx);
+                l.hidden = wh;
+            }
+            CGContextRelease(ctx);
+            CVPixelBufferUnlockBaseAddress(_pixels, 0);
+            CVMetalTextureCacheFlush(_cache, 0);
+            _background = CVMetalTextureGetTexture(_cvTexture);
+            return;
+        }
         UIView *hide = self.hideWhileCapturing ?: self;
         BOOL was = hide.layer.hidden; hide.layer.hidden = YES;
         void (^cap)(BOOL) = self.capturing;
@@ -462,6 +486,7 @@ static PGFlexSpec PGFlexSpecFor(CGSize size) {
 - (void)setBarRect:(CGRect)r { _barRect = r; _glass.barRect = r; }
 - (void)setBarColor:(UIColor *)c { _barColor = c; _glass.barColor = c; }
 - (void)setCapturing:(void (^)(BOOL))cb { _capturing = [cb copy]; _glass.capturing = cb; }
+- (void)setCaptureOnly:(NSArray<UIView *> *)v { _captureOnly = [v copy]; _glass.captureOnly = v; }
 - (void)setCaptureRoot:(UIView *)root { _captureRoot = root; _glass.captureRoot = root; _glass.hideWhileCapturing = self; }
 - (UIColor *)restingColor { return _resting.backgroundColor; }
 - (void)setRestingColor:(UIColor *)c { _resting.backgroundColor = c; }
