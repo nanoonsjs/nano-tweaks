@@ -183,6 +183,9 @@ static BOOL LGInTopBar(UIView *v) {
 // their glass sitting on one of ours (the same test as LGTheirsOn, from their side)
 static BOOL LGOnOurs(UIView *v) {
     if (!v.window || !gLGOurs.count) return NO;
+    // Photos26 4.7.4: glass inside one of ours is ours (our pills are drawn with Liquid Glass's own glass view):
+    // hiding it left the Library / Collections and Years / Months / All pills flat
+    for (UIView *p = v.superview; p; p = p.superview) if ([gLGOurs containsObject:p]) return NO;
     CGRect L = [v convertRect:v.bounds toView:nil];
     CGFloat la = L.size.width * L.size.height;
     if (la <= 0) return NO;
