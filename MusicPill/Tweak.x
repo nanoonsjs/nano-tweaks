@@ -620,6 +620,10 @@ static void LoadPrefs(void) {
     gPrefsSource = src ?: @"cfprefs/defaults";
     gRename = PrefBool(file, @"rename", YES);
     gLGCompatOn = PrefBool(file, @"lgcompat", YES);
+    // 1.21.3: with Liquid Glass (nya.lol) MusicPill's own glass always wins, as in Photos26 (the compatibility switch
+    // is for LiquidAss). With it on, ours stepped aside for theirs while theirs was hidden for ours on the top bars
+    // (the search field among them): the two kept undoing each other and Search froze.
+    if (LGPresentNya() && !LGPresentLA()) gLGCompatOn = NO;
     gRound  = PrefBool(file, @"round", YES);
     gDebug  = PrefBool(file, @"debug", NO);
     gSwipe  = PrefBool(file, @"swipe", YES);
