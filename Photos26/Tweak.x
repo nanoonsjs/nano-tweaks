@@ -2367,6 +2367,7 @@ static void LensPulse(void) {
     UITabBar *tb = gTabBar; UIView *c = [tb viewWithTag:TAB_TAG]; UIView *lens = nil;
     for (UIView *v in c.subviews) if ([NSStringFromClass(v.class) isEqualToString:@"PGLiquidLens"]) lens = v;
     if (!lens || lens.alpha < 0.05) return;
+    if ([lens isKindOfClass:[PGLiquidLens class]] && ((PGLiquidLens *)lens).lifted) return;   // 4.7.1: it just lifted and settles instead
     [UIView animateWithDuration:0.14 delay:0 options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionCurveEaseOut animations:^{ lens.transform = CGAffineTransformMakeScale(1.14, 1.2); } completion:^(BOOL f) {
         [UIView animateWithDuration:0.5 delay:0 usingSpringWithDamping:0.5 initialSpringVelocity:0 options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction animations:^{ lens.transform = CGAffineTransformIdentity; } completion:nil];
     }];
@@ -2392,38 +2393,47 @@ static void LensPulse(void) {
     if (vc != gVCLib && gTabSeg) gTabSeg = NO;
     LayoutTab26(tb, YES);
 }
-// 4.7: tapping another tab (or Years / Months / All) lifts the lens too: it rises where it is, glides over to the
-// tab you tapped and settles there (like Liquid Glass's tab bar), the same lens as holding and sliding
-- (BOOL)tapLens:(UIButton *)b {
-    UIView *c = b.superview; PGLiquidLens *lens = nil;
-    for (UIView *v in c.subviews) if ([v isKindOfClass:[PGLiquidLens class]]) lens = (PGLiquidLens *)v;
-    if (!lens || lens.lifted || lens.alpha < 0.05 || ![PGLiquidLens available] || gLensBusy) return NO;
-    if (CGRectContainsPoint(lens.frame, b.center)) return NO;   // the tab you're on: its pulse instead
-    CGPoint from = lens.center, to = b.center;
+// 4.7.1: pressing a tab lifts the lens right away (on touch down, not on release: no delay) and it glides over
+// to the tab under your finger; letting go settles it there. Works for the tab you're on too (it lifts and
+// settles in place), and again while the lens is still landing from the last tap.
+static BOOL gTapLift;
+- (PGLiquidLens *)lensIn:(UIView *)c { for (UIView *v in c.subviews) if ([v isKindOfClass:[PGLiquidLens class]]) return (PGLiquidLens *)v; return nil; }
+- (void)touched:(UIButton *)b {
+    NSString *i = b.accessibilityIdentifier;
+    if (!([i isEqualToString:@"tab_lib"] || [i isEqualToString:@"tab_col"] || [i isEqualToString:@"Years"] || [i isEqualToString:@"Months"] || [i isEqualToString:@"All"])) return;
+    UIView *c = b.superview; PGLiquidLens *lens = [self lensIn:c];
+    if (!lens || lens.alpha < 0.05 || ![PGLiquidLens available] || lens.following) return;
+    CGPoint from = lens.center;
     [self hoverIn:c at:from state:UIGestureRecognizerStateBegan];
-    if (!lens.lifted) return NO;
-    __weak UIView *wc = c;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.05 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        UIView *cc = wc; if (cc) [self hoverIn:cc at:to state:UIGestureRecognizerStateEnded];
-    });
+    if (!lens.lifted || !lens.following) return;
+    gTapLift = YES;
+    [self hoverIn:c at:b.center state:UIGestureRecognizerStateChanged];
+}
+- (BOOL)tapEnd:(UIButton *)b {
+    if (!gTapLift) return NO;
+    gTapLift = NO;
+    [self hoverIn:b.superview at:b.center state:UIGestureRecognizerStateEnded];
     return YES;
 }
-- (void)lib:(UIButton *)b { if (gVCLib != TabCtl(gTabBar).selectedViewController && [self tapLens:b]) return; [self go:gVCLib]; }
-- (void)col:(UIButton *)b { if (gVCCol != TabCtl(gTabBar).selectedViewController && [self tapLens:b]) return; [self go:gVCCol]; }
+- (void)released:(UIButton *)b { [self tapEnd:b]; }
+- (void)lib:(UIButton *)b { if ([self tapEnd:b]) return; [self go:gVCLib]; }
+- (void)col:(UIButton *)b { if ([self tapEnd:b]) return; [self go:gVCCol]; }
 - (void)search:(UIButton *)b { [self go:gVCSearch]; }
 - (void)seg:(UIButton *)b {
     UISegmentedControl *sc = (UISegmentedControl *)gSegBar;
     if (![sc isKindOfClass:[UISegmentedControl class]]) return;
     NSInteger i = SegIndex(sc, b.accessibilityIdentifier);
     if (i < 0) return;
-    if (sc.selectedSegmentIndex != i && !gLensBusy && [self tapLens:b]) return;   // 4.7: the lens carries it over
+    if ([self tapEnd:b]) return;   // 4.7.1: the lens carries it over (its release lands here again, gTapLift off)
     if (sc.selectedSegmentIndex != i) { sc.selectedSegmentIndex = i; [sc sendActionsForControlEvents:UIControlEventValueChanged]; }
     UITabBar *tb = gTabBar; if (tb) LayoutTab26(tb, YES);
 }
-- (void)touched:(UIButton *)b { }
 // 3.6.1: hold and slide across Library / Collections: the highlight follows the finger (like Liquid Glass's tab
 // bar) and lets go on the tab under it
-- (void)hover:(UILongPressGestureRecognizer *)g { [self hoverIn:g.view at:[g locationInView:g.view] state:g.state]; }
+- (void)hover:(UILongPressGestureRecognizer *)g {
+    if (g.state == UIGestureRecognizerStateBegan) gTapLift = NO;   // a hold takes over from the press
+    [self hoverIn:g.view at:[g locationInView:g.view] state:g.state];
+}
 - (void)hoverIn:(UIView *)c at:(CGPoint)p state:(UIGestureRecognizerState)st {
     // 3.8: hold and slide: the selection lifts into real liquid glass (PGLiquidLens, a port of Alexey Demin's
     // LiquidLensView), follows the finger, and settles into the tab you let go on.
@@ -2604,6 +2614,7 @@ static UIButton *TabItem(UIView *c, NSString *ident, NSString *sym, NSString *ti
     }
     [b addTarget:[PGTabTarget shared] action:action forControlEvents:UIControlEventTouchUpInside];
     [b addTarget:[PGTabTarget shared] action:@selector(touched:) forControlEvents:UIControlEventTouchDown];
+    [b addTarget:[PGTabTarget shared] action:@selector(released:) forControlEvents:UIControlEventTouchUpOutside | UIControlEventTouchCancel];
     [c addSubview:b];
     return b;
 }
@@ -2710,6 +2721,8 @@ static void LayoutTab26(UITabBar *tb, BOOL animated) {
             [b setTitle:n forState:UIControlStateNormal];
             b.titleLabel.font = [UIFont systemFontOfSize:15 weight:UIFontWeightSemibold];
             [b addTarget:[PGTabTarget shared] action:@selector(seg:) forControlEvents:UIControlEventTouchUpInside];
+            [b addTarget:[PGTabTarget shared] action:@selector(touched:) forControlEvents:UIControlEventTouchDown];
+            [b addTarget:[PGTabTarget shared] action:@selector(released:) forControlEvents:UIControlEventTouchUpOutside | UIControlEventTouchCancel];
             [c addSubview:b];
         }
         [b setTitleColor:GIcon() forState:UIControlStateNormal];
