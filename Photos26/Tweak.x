@@ -2403,10 +2403,13 @@ static BOOL gTapLift;
     if (!([i isEqualToString:@"tab_lib"] || [i isEqualToString:@"tab_col"] || [i isEqualToString:@"Years"] || [i isEqualToString:@"Months"] || [i isEqualToString:@"All"])) return;
     UIView *c = b.superview; PGLiquidLens *lens = [self lensIn:c];
     if (!lens || lens.alpha < 0.05 || ![PGLiquidLens available] || lens.following) return;
+    // 4.7.2: in Years / Months / All, Library / Collections aren't what the lens is on (pressing Library picked Years)
+    BOOL isTab = [i hasPrefix:@"tab_"];
+    if (isTab == gTabSeg) return;
     CGPoint from = lens.center;
-    [self hoverIn:c at:from state:UIGestureRecognizerStateBegan];
-    if (!lens.lifted || !lens.following) return;
     gTapLift = YES;
+    [self hoverIn:c at:from state:UIGestureRecognizerStateBegan];
+    if (!lens.lifted || !lens.following) { gTapLift = NO; return; }
     [self hoverIn:c at:b.center state:UIGestureRecognizerStateChanged];
 }
 - (BOOL)tapEnd:(UIButton *)b {
@@ -2539,7 +2542,7 @@ static BOOL gTapLift;
                 for (UIView *bt in wits) HoleMask(bt, [cc convertRect:CGRectInset(f, 3, 3) toView:bt]);
                 // 4.5: UiUi's TabBar ItemView: what's seen through the lens grows 16% as it lifts (iOS 26's bigger
                 // icons in the lens), on top of the bar's swell
-                CGFloat k = 1 + 0.16 * MAX(0, MIN(1, wlens.expansion)), sc = b4 ? 1.06 : 1;
+                CGFloat k = 1 + 0.16 * MAX(0, MIN(1, wlens.expansion)), sc = b4 && !CGAffineTransformIsIdentity(b4.transform) ? 1.06 : 1;
                 CGPoint P = b4 ? b4.center : CGPointZero;
                 for (UIView *t in wtw) {
                     CGPoint q = t.center;
@@ -2547,7 +2550,7 @@ static BOOL gTapLift;
                 }
             };
             // the bar swells a little with the lens
-            if (bar) {
+            if (bar && !gTapLift) {   // 4.7.2: not for a tap (the icons slid off centre and back)
                 CGPoint P = CGPointMake(CGRectGetMidX(bar.frame), CGRectGetMidY(bar.frame)); CGFloat sc = 1.06;
                 NSMutableArray *grow = [NSMutableArray arrayWithObject:bar]; [grow addObjectsFromArray:items];
                 [UIView animateWithDuration:0.4 delay:0 usingSpringWithDamping:0.7 initialSpringVelocity:0 options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction animations:^{
@@ -2803,7 +2806,11 @@ static void LayoutTab26(UITabBar *tb, BOOL animated) {
         // 4.5.1: deep (the glass's own blur layers kept animating from the small frame, so the bar showed up late,
         // after its highlight)
         __block void (^deep)(CALayer *) = nil;
-        void (^deepRef)(CALayer *) = ^(CALayer *l) { [l removeAllAnimations]; for (CALayer *s2 in l.sublayers) deep(s2); };
+        // 4.7.2: only geometry / fade (removing everything also stopped the glass's own effects: flat pills)
+        void (^deepRef)(CALayer *) = ^(CALayer *l) {
+            for (NSString *k2 in @[@"position", @"bounds", @"bounds.size", @"bounds.origin", @"transform", @"opacity", @"cornerRadius", @"frame"]) [l removeAnimationForKey:k2];
+            for (CALayer *s2 in l.sublayers) deep(s2);
+        };
         deep = deepRef;
         for (UIView *v in row2) { [v layoutIfNeeded]; deep(v.layer); [newF addObject:[NSValue valueWithCGRect:v.frame]]; [newA addObject:@(v.alpha)]; }
         deep = nil;
